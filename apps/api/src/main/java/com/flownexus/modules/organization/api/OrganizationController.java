@@ -1,0 +1,130 @@
+package com.flownexus.modules.organization.api;
+
+import com.flownexus.modules.organization.application.OrganizationStructureService;
+import com.flownexus.modules.organization.domain.Department;
+import com.flownexus.modules.organization.domain.OrganizationSettings;
+import com.flownexus.modules.organization.domain.Team;
+import com.flownexus.sharedkernel.security.RoleConstants;
+import com.flownexus.sharedkernel.security.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api")
+public class OrganizationController {
+
+    private final OrganizationStructureService service;
+
+    public OrganizationController(OrganizationStructureService service) {
+        this.service = service;
+    }
+
+    // ── Departments ──────────────────────────────────────────────────────────
+
+    @GetMapping("/departments")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
+    public List<DeptResponse> listDepartments() {
+        return service.listDepartments(TenantContext.requireTenantId()).stream().map(DeptResponse::from).toList();
+    }
+
+    @PostMapping("/departments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public DeptResponse createDepartment(@Valid @RequestBody NameRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return DeptResponse.from(service.createDepartment(principal.tenantId(), principal.organizationId(), req.name(), principal));
+    }
+
+    @PatchMapping("/departments/{id}")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public DeptResponse renameDepartment(@PathVariable UUID id, @Valid @RequestBody NameRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return DeptResponse.from(service.renameDepartment(principal.tenantId(), id, req.name(), principal));
+    }
+
+    @PostMapping("/departments/{id}/archive")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public DeptResponse archiveDepartment(@PathVariable UUID id, @RequestBody(required = false) ReasonRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return DeptResponse.from(service.archiveDepartment(principal.tenantId(), id, req == null ? null : req.reason(), principal));
+    }
+
+    // ── Teams ────────────────────────────────────────────────────────────────
+
+    @GetMapping("/departments/{deptId}/teams")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
+    public List<TeamResponse> listTeams(@PathVariable UUID deptId) {
+        return service.listActiveTeamsByDepartment(TenantContext.requireTenantId(), deptId).stream().map(TeamResponse::from).toList();
+    }
+
+    @PostMapping("/departments/{deptId}/teams")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public TeamResponse createTeam(@PathVariable UUID deptId, @Valid @RequestBody NameRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return TeamResponse.from(service.createTeam(principal.tenantId(), deptId, req.name(), principal));
+    }
+
+    @PatchMapping("/departments/{deptId}/teams/{teamId}")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public TeamResponse renameTeam(@PathVariable UUID deptId, @PathVariable UUID teamId, @Valid @RequestBody NameRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return TeamResponse.from(service.renameTeam(principal.tenantId(), deptId, teamId, req.name(), principal));
+    }
+
+    @PostMapping("/departments/{deptId}/teams/{teamId}/archive")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public TeamResponse archiveTeam(@PathVariable UUID deptId, @PathVariable UUID teamId, @RequestBody(required = false) ReasonRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return TeamResponse.from(service.archiveTeam(principal.tenantId(), deptId, teamId, req == null ? null : req.reason(), principal));
+    }
+
+    // ── Organization Settings ────────────────────────────────────────────────
+
+    @GetMapping("/organization/settings")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public SettingsResponse getSettings() {
+        var principal = TenantContext.requireTenantPrincipal();
+        return SettingsResponse.from(service.getSettings(principal.tenantId(), principal.organizationId()));
+    }
+
+    @PatchMapping("/organization/settings")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public SettingsResponse updateSettings(@Valid @RequestBody UpdateSettingsRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return SettingsResponse.from(service.updateSettings(principal.tenantId(), principal.organizationId(), req.invitationExpiryHours(), principal));
+    }
+
+    // ── Records ──────────────────────────────────────────────────────────────
+
+    public record NameRequest(@NotBlank String name) {}
+    public record ReasonRequest(String reason) {}
+    public record UpdateSettingsRequest(@Min(1) @Max(720) int invitationExpiryHours) {}
+
+    public record DeptResponse(UUID id, UUID tenantId, String name, String status, Instant createdAt) {
+        static DeptResponse from(Department d) {
+            return new DeptResponse(d.getId(), d.getTenantId(), d.getName(), d.getStatus().name(), d.getCreatedAt());
+        }
+    }
+
+    public record TeamResponse(UUID id, UUID tenantId, UUID departmentId, String name, String status) {
+        static TeamResponse from(Team t) {
+            return new TeamResponse(t.getId(), t.getTenantId(), t.getDepartmentId(), t.getName(), t.getStatus().name());
+        }
+    }
+
+    public record SettingsResponse(UUID tenantId, int invitationExpiryHours) {
+        static SettingsResponse from(OrganizationSettings s) {
+            return new SettingsResponse(s.getTenantId(), s.getInvitationExpiryHours());
+        }
+    }
+}

@@ -1,0 +1,25 @@
+package com.flownexus.modules.workflowruntime.infrastructure;
+
+import com.flownexus.modules.workflowruntime.domain.InstanceStatus;
+import com.flownexus.modules.workflowruntime.domain.WorkflowInstance;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface WorkflowInstanceRepository extends JpaRepository<WorkflowInstance, UUID> {
+
+    Optional<WorkflowInstance> findByIdAndTenantId(UUID id, UUID tenantId);
+
+    Optional<WorkflowInstance> findByTenantIdAndRequesterIdAndIdempotencyKey(
+            UUID tenantId, UUID requesterId, String idempotencyKey);
+
+    List<WorkflowInstance> findAllByTenantId(UUID tenantId);
+
+    List<WorkflowInstance> findAllByTenantIdAndRequesterId(UUID tenantId, UUID requesterId);
+
+    List<WorkflowInstance> findAllByTenantIdAndStatus(UUID tenantId, InstanceStatus status);
+}

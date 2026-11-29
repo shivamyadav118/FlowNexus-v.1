@@ -1,0 +1,23 @@
+# Build & IDE
+target/
+build/
+.gradle/
+.mvn/wrapper/maven-wrapper.jar
+*.class
+*.iml
+.idea/
+.vscode/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# Environment / Secrets
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db

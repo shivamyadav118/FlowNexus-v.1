@@ -1,0 +1,613 @@
+package com.flownexus.modules.workflowruntime.application;
+
+import com.flownexus.modules.audit.application.AuditService;
+import com.flownexus.modules.identity.application.IdentityUserService;
+import com.flownexus.modules.identity.domain.TenantUser;
+import com.flownexus.modules.notifications.application.NotificationService;
+import com.flownexus.modules.sla.application.SlaService;
+import com.flownexus.modules.workflowdefinition.application.WorkflowDefinitionService;
+import com.flownexus.modules.workflowdefinition.domain.NodeType;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowCondition;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowDefinition;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowDefinitionStatus;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowPhase;
+import com.flownexus.modules.workflowruntime.domain.*;
+import com.flownexus.modules.workflowruntime.infrastructure.WorkflowInstanceHistoryRepository;
+import com.flownexus.modules.workflowruntime.infrastructure.WorkflowInstanceRepository;
+import com.flownexus.modules.workflowruntime.infrastructure.WorkflowParallelBranchRepository;
+import com.flownexus.modules.workflowruntime.infrastructure.WorkflowTaskRepository;
+import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.security.RoleConstants;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.*;
+
+@Service
+@Transactional
+public class WorkflowRuntimeService {
+
+    private final WorkflowInstanceRepository instanceRepo;
+    private final WorkflowTaskRepository taskRepo;
+    private final WorkflowInstanceHistoryRepository historyRepo;
+    private final WorkflowParallelBranchRepository branchRepo;
+    private final WorkflowDefinitionService definitionService;
+    private final ConditionEvaluator conditionEvaluator;
+    private final IdentityUserService identityUserService;
+    private final AuditService auditService;
+    private final SlaService slaService;
+    private final NotificationService notificationService;
+
+    public WorkflowRuntimeService(WorkflowInstanceRepository instanceRepo,
+                                  WorkflowTaskRepository taskRepo,
+                                  WorkflowInstanceHistoryRepository historyRepo,
+                                  WorkflowParallelBranchRepository branchRepo,
+                                  WorkflowDefinitionService definitionService,
+                                  ConditionEvaluator conditionEvaluator,
+                                  IdentityUserService identityUserService,
+                                  AuditService auditService,
+                                  SlaService slaService,
+                                  NotificationService notificationService) {
+        this.instanceRepo = instanceRepo;
+        this.taskRepo = taskRepo;
+        this.historyRepo = historyRepo;
+        this.branchRepo = branchRepo;
+        this.definitionService = definitionService;
+        this.conditionEvaluator = conditionEvaluator;
+        this.identityUserService = identityUserService;
+        this.auditService = auditService;
+        this.slaService = slaService;
+        this.notificationService = notificationService;
+    }
+
+    public WorkflowInstance createDraft(UUID tenantId, UUID organizationId,
+                                        UUID workflowDefinitionId, UUID requesterId,
+                                        String formDataJson) {
+        WorkflowDefinition def = definitionService.getDefinition(tenantId, workflowDefinitionId);
+        if (def.getStatus() != WorkflowDefinitionStatus.PUBLISHED) {
+            throw new IllegalStateException("Can only start instances from a PUBLISHED workflow definition.");
+        }
+        WorkflowInstance instance = new WorkflowInstance(
+                tenantId, organizationId, workflowDefinitionId, requesterId, formDataJson);
+        instance = instanceRepo.save(instance);
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), null, requesterId, "DRAFT_CREATED", null));
+        return instance;
+    }
+
+    public WorkflowInstance updateDraft(UUID tenantId, UUID instanceId, UUID actorId, String formDataJson) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        if (!instance.getRequesterId().equals(actorId)) {
+            throw new AccessDeniedException("Only the requester can edit this draft.");
+        }
+        instance.updateDraft(formDataJson);
+        instance = instanceRepo.save(instance);
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), null, actorId, "DRAFT_UPDATED", null));
+        return instance;
+    }
+
+    public WorkflowInstance submit(UUID tenantId, UUID organizationId, UUID instanceId,
+                                   UUID actorId, String actorRole, String idempotencyKey) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<WorkflowInstance> existing = instanceRepo
+                    .findByTenantIdAndRequesterIdAndIdempotencyKey(tenantId, actorId, idempotencyKey.trim());
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+        }
+
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        if (!instance.getRequesterId().equals(actorId)) {
+            throw new AccessDeniedException("Only the requester can submit this instance.");
+        }
+
+        WorkflowDefinition def = definitionService.getDefinition(tenantId, instance.getWorkflowDefinitionId());
+        if (def.getStatus() != WorkflowDefinitionStatus.PUBLISHED || def.getCurrentPublishedVersionId() == null) {
+            throw new IllegalStateException("Workflow definition must be PUBLISHED to submit.");
+        }
+
+        UUID pinnedVersionId = def.getCurrentPublishedVersionId();
+        List<WorkflowPhase> phases = definitionService.listPhases(tenantId, pinnedVersionId);
+
+        String cleanKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
+        instance.submit(pinnedVersionId, null, cleanKey);
+        instance = instanceRepo.save(instance);
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), null, actorId, "SUBMITTED", null));
+
+        // Enter the first non-START/non-FORM phase
+        Optional<WorkflowPhase> firstNode = phases.stream()
+                .filter(p -> p.getNodeType() != NodeType.START && p.getNodeType() != NodeType.FORM)
+                .findFirst();
+
+        if (firstNode.isPresent()) {
+            enterPhase(tenantId, instance, phases, firstNode.get(), actorId);
+        } else {
+            instance.complete();
+            instance = instanceRepo.save(instance);
+            historyRepo.save(new WorkflowInstanceHistory(
+                    tenantId, instance.getId(), null, actorId, "COMPLETED", "No approval phases; auto-completed."));
+        }
+
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_INSTANCE", instance.getId().toString(), "SUBMIT", "API", null);
+        return instance;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // ROLE QUEUES: ATOMIC CLAIM & DEPT MANAGER REASSIGNMENT (Phase 5)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @Transactional(readOnly = true)
+    public List<WorkflowTask> listQueuedTasks(UUID tenantId, UUID departmentId, String roleCode) {
+        if (departmentId != null) {
+            return taskRepo.findAllByTenantIdAndStatusAndTargetDepartmentId(tenantId, TaskStatus.QUEUED, departmentId);
+        }
+        if (roleCode != null && !roleCode.isBlank()) {
+            return taskRepo.findAllByTenantIdAndStatusAndTargetRoleCode(tenantId, TaskStatus.QUEUED, roleCode);
+        }
+        return taskRepo.findAllByTenantIdAndStatus(tenantId, TaskStatus.QUEUED);
+    }
+
+    public WorkflowTask claimTask(UUID tenantId, UUID organizationId, UUID taskId,
+                                  UUID actorId, String actorRole) {
+        // Ensure task exists and belongs to tenant (non-disclosing 404 otherwise)
+        WorkflowTask existing = taskRepo.findByIdAndTenantId(taskId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
+
+        int updated = taskRepo.claimQueuedTask(taskId, tenantId, actorId, Instant.now());
+        if (updated == 0) {
+            throw new IllegalStateException("Task is already claimed or no longer queued: " + taskId);
+        }
+
+        WorkflowTask claimed = taskRepo.findByIdAndTenantId(taskId, tenantId).orElseThrow();
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, existing.getInstanceId(), taskId, actorId, "CLAIMED", null));
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_TASK", taskId.toString(), "CLAIM", "API", null);
+        return claimed;
+    }
+
+    public WorkflowTask reassignTask(UUID tenantId, UUID organizationId, UUID taskId,
+                                     UUID actorId, Set<String> actorRoles, UUID newAssigneeId) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
+        if (!isOrgAdmin && !isDeptManager) {
+            throw new AccessDeniedException("Only Org Admin or Dept Manager can reassign tasks.");
+        }
+
+        WorkflowTask task = taskRepo.findByIdAndTenantId(taskId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
+
+        if (!isOrgAdmin && task.getTargetDepartmentId() != null) {
+            TenantUser manager = identityUserService.findByIdAndTenantId(actorId, tenantId)
+                    .orElseThrow(() -> new AccessDeniedException("Manager user not found."));
+            if (!task.getTargetDepartmentId().equals(manager.getPrimaryDepartmentId())) {
+                throw new AccessDeniedException("Dept Manager can only reassign tasks in their own department.");
+            }
+        }
+
+        // Verify new assignee belongs to the same tenant
+        identityUserService.findByIdAndTenantId(newAssigneeId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Target assignee not found: " + newAssigneeId));
+
+        task.reassign(newAssigneeId); // preserves originalClaimantId
+        task = taskRepo.save(task);
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, task.getInstanceId(), taskId, actorId, "REASSIGNED",
+                "Reassigned to " + newAssigneeId));
+        auditService.recordTenantEvent(tenantId, organizationId, actorId,
+                isOrgAdmin ? RoleConstants.TENANT_ORG_ADMIN : RoleConstants.TENANT_DEPT_MANAGER,
+                "WORKFLOW_TASK", taskId.toString(), "REASSIGN", "API", "To " + newAssigneeId);
+        return task;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TASK DECISIONS: APPROVE, REJECT, SEND-BACK, RESUBMIT, CANCEL
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public WorkflowInstance approveTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                        UUID taskId, UUID actorId, String actorRole, String comment) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
+            throw new IllegalStateException("Instance is not IN_PROGRESS.");
+        }
+        WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+        task.complete(actorId, comment);
+        taskRepo.save(task);
+        slaService.completeTaskSla(tenantId, taskId);
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), task.getId(), actorId, "APPROVED", comment));
+
+        List<WorkflowPhase> phases = definitionService.listPhases(tenantId, instance.getWorkflowVersionId());
+
+        // Parallel branch handling (ALL join)
+        if (task.getBranchId() != null) {
+            WorkflowParallelBranch branch = branchRepo
+                    .findByInstanceIdAndBranchIdAndTenantId(instanceId, task.getBranchId(), tenantId)
+                    .orElseThrow(() -> new IllegalStateException("Parallel branch record missing: " + task.getBranchId()));
+            branch.markCompleted();
+            branchRepo.save(branch);
+
+            long remainingOpen = branchRepo.countByInstanceIdAndSplitPhaseIdAndTenantIdAndStatus(
+                    instanceId, branch.getSplitPhaseId(), tenantId, BranchStatus.OPEN);
+            if (remainingOpen > 0) {
+                auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                        "WORKFLOW_TASK", task.getId().toString(), "APPROVE", "API", comment);
+                return instanceRepo.save(instance);
+            }
+
+            // ALL branches complete -> advance past JOIN phase
+            UUID pivotId = branch.getJoinPhaseId() != null ? branch.getJoinPhaseId() : task.getPhaseId();
+            Optional<WorkflowPhase> afterJoin = findNextSequentialPhase(tenantId, phases, pivotId);
+            if (afterJoin.isPresent()) {
+                enterPhase(tenantId, instance, phases, afterJoin.get(), actorId);
+            } else {
+                instance.complete();
+                instance = instanceRepo.save(instance);
+                historyRepo.save(new WorkflowInstanceHistory(
+                        tenantId, instance.getId(), null, actorId, "COMPLETED", null));
+            }
+        } else {
+            Optional<WorkflowPhase> nextPhase = findNextSequentialPhase(tenantId, phases, task.getPhaseId());
+            if (nextPhase.isPresent()) {
+                enterPhase(tenantId, instance, phases, nextPhase.get(), actorId);
+            } else {
+                instance.complete();
+                instance = instanceRepo.save(instance);
+                historyRepo.save(new WorkflowInstanceHistory(
+                        tenantId, instance.getId(), null, actorId, "COMPLETED", null));
+            }
+        }
+
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_TASK", task.getId().toString(), "APPROVE", "API", comment);
+        return instance;
+    }
+
+    public WorkflowInstance rejectTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                       UUID taskId, UUID actorId, String actorRole,
+                                       String reasonCode, String explanation) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+
+        instance.reject(reasonCode, explanation);
+        task.reject(actorId, explanation != null ? explanation : reasonCode);
+        taskRepo.save(task);
+
+        // Immediately cancel all other open tasks (including sibling parallel branches)
+        for (WorkflowTask other : taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+            if (!other.getId().equals(taskId) && other.isOpen()) {
+                other.cancel();
+                taskRepo.save(other);
+            }
+        }
+        for (WorkflowParallelBranch b : branchRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+            if (b.getStatus() == BranchStatus.OPEN) {
+                b.cancel();
+                branchRepo.save(b);
+            }
+        }
+
+        instance = instanceRepo.save(instance);
+        slaService.completeInstanceSlas(tenantId, instanceId);
+        String msg = (reasonCode != null ? reasonCode : "") +
+                (explanation != null ? (reasonCode != null ? ": " : "") + explanation : "");
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), task.getId(), actorId, "REJECTED", msg));
+
+        notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), task.getId(),
+                "INSTANCE_REJECTED", "Workflow Rejected", "Your workflow instance was rejected: " + msg);
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_INSTANCE", instance.getId().toString(), "REJECT", "API", msg);
+        return instance;
+    }
+
+    public WorkflowInstance sendBackTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                         UUID taskId, UUID actorId, String actorRole,
+                                         String sentBackFieldsJson, String comment) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+
+        instance.sendBack(sentBackFieldsJson);
+        task.sendBack(actorId, comment);
+        taskRepo.save(task);
+        instance = instanceRepo.save(instance);
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), task.getId(), actorId, "SENT_BACK", comment));
+
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_INSTANCE", instance.getId().toString(), "SEND_BACK", "API", comment);
+        return instance;
+    }
+
+    public WorkflowInstance resubmit(UUID tenantId, UUID organizationId, UUID instanceId,
+                                     UUID actorId, String actorRole, String updatedFormDataJson) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        if (!instance.getRequesterId().equals(actorId)) {
+            throw new AccessDeniedException("Only the requester can resubmit a sent-back instance.");
+        }
+        instance.resubmit(updatedFormDataJson);
+        instance = instanceRepo.save(instance);
+
+        UUID phaseId = instance.getCurrentPhaseId();
+        List<WorkflowPhase> phases = definitionService.listPhases(tenantId, instance.getWorkflowVersionId());
+        WorkflowPhase currentPhase = phases.stream()
+                .filter(p -> p.getId().equals(phaseId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Current phase not found on pinned version."));
+
+        WorkflowTask reopened = taskRepo.save(new WorkflowTask(
+                tenantId, instance.getId(), currentPhase.getId(),
+                currentPhase.getTargetDepartmentId(), currentPhase.getTargetRoleCode()));
+
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), reopened.getId(), actorId, "RESUBMITTED", null));
+
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                "WORKFLOW_INSTANCE", instance.getId().toString(), "RESUBMIT", "API", null);
+        return instance;
+    }
+
+    public WorkflowInstance cancelInstance(UUID tenantId, UUID organizationId, UUID instanceId,
+                                           UUID actorId, Set<String> actorRoles,
+                                           String category, String explanation) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        boolean isRequester = instance.getRequesterId().equals(actorId);
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (!isRequester && !isOrgAdmin) {
+            throw new AccessDeniedException("Only the requester or Org Admin can cancel this instance.");
+        }
+
+        instance.cancel(category, explanation);
+        for (WorkflowTask t : taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+            t.cancel();
+            taskRepo.save(t);
+        }
+        for (WorkflowParallelBranch b : branchRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+            b.cancel();
+            branchRepo.save(b);
+        }
+        instance = instanceRepo.save(instance);
+
+        String msg = category + ": " + explanation;
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId, instance.getId(), null, actorId, "CANCELLED", msg));
+
+        auditService.recordTenantEvent(tenantId, organizationId, actorId,
+                isOrgAdmin ? RoleConstants.TENANT_ORG_ADMIN : RoleConstants.TENANT_EMPLOYEE,
+                "WORKFLOW_INSTANCE", instance.getId().toString(), "CANCEL", "API", msg);
+        return instance;
+    }
+
+    @Transactional(readOnly = true)
+    public WorkflowInstance getInstance(UUID tenantId, UUID instanceId) {
+        return requireInstance(tenantId, instanceId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstance> listInstances(UUID tenantId) {
+        return instanceRepo.findAllByTenantId(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowTask> listTasks(UUID tenantId, UUID instanceId) {
+        requireInstance(tenantId, instanceId);
+        return taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstanceHistory> listHistory(UUID tenantId, UUID instanceId) {
+        requireInstance(tenantId, instanceId);
+        return historyRepo.findAllByInstanceIdAndTenantIdOrderByCreatedAtAsc(instanceId, tenantId);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // ORG SUSPENSION & REACTIVATION RECOVERY (Phase 7)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public int pauseActiveInstancesForTenant(UUID tenantId) {
+        Instant now = Instant.now();
+        int count = 0;
+        for (WorkflowInstance inst : instanceRepo.findAllByTenantId(tenantId)) {
+            if ((inst.getStatus() == InstanceStatus.IN_PROGRESS || inst.getStatus() == InstanceStatus.SENT_BACK)
+                    && !inst.isPausedDuringSuspension()) {
+                inst.pauseForSuspension(now);
+                instanceRepo.save(inst);
+                historyRepo.save(new WorkflowInstanceHistory(
+                        tenantId, inst.getId(), null, inst.getRequesterId(), "PAUSED_ORG_SUSPENSION",
+                        "Paused due to organization suspension; SLA clock continues."));
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstance> listPausedInstances(UUID tenantId) {
+        return instanceRepo.findAllByTenantId(tenantId).stream()
+                .filter(WorkflowInstance::isPausedDuringSuspension)
+                .toList();
+    }
+
+    public WorkflowInstance resolvePausedInstance(UUID tenantId, UUID organizationId, UUID instanceId,
+                                                  UUID adminActorId, String resolution) {
+        WorkflowInstance paused = requireInstance(tenantId, instanceId);
+        if (!paused.isPausedDuringSuspension()) {
+            throw new IllegalStateException("Instance is not paused from suspension.");
+        }
+        if ("RESUME".equalsIgnoreCase(resolution)) {
+            paused.resumeAfterSuspension(Instant.now());
+            paused = instanceRepo.save(paused);
+            historyRepo.save(new WorkflowInstanceHistory(
+                    tenantId, paused.getId(), null, adminActorId, "RESUMED_AFTER_SUSPENSION", null));
+            auditService.recordTenantEvent(tenantId, organizationId, adminActorId, RoleConstants.TENANT_ORG_ADMIN,
+                    "WORKFLOW_INSTANCE", paused.getId().toString(), "RESUME_SUSPENDED", "API", null);
+            return paused;
+        }
+        if ("RESTART_EXPIRED".equalsIgnoreCase(resolution)) {
+            paused.resumeAfterSuspension(Instant.now());
+            paused.cancel("SUSPENSION_EXPIRED", "Expired during org suspension; restarted as linked instance.");
+            for (WorkflowTask t : taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+                t.cancel();
+                taskRepo.save(t);
+            }
+            instanceRepo.save(paused);
+
+            WorkflowInstance restarted = new WorkflowInstance(
+                    tenantId, organizationId, paused.getWorkflowDefinitionId(),
+                    paused.getRequesterId(), paused.getFormDataJson());
+            restarted.setLinkedPreviousInstanceId(paused.getId());
+            restarted = instanceRepo.save(restarted);
+            restarted = submit(tenantId, organizationId, restarted.getId(),
+                    paused.getRequesterId(), RoleConstants.TENANT_ORG_ADMIN, null);
+            auditService.recordTenantEvent(tenantId, organizationId, adminActorId, RoleConstants.TENANT_ORG_ADMIN,
+                    "WORKFLOW_INSTANCE", restarted.getId().toString(), "RESTART_EXPIRED", "API",
+                    "Linked to " + paused.getId());
+            return restarted;
+        }
+        throw new IllegalArgumentException("Unsupported resolution: " + resolution + " (expected RESUME or RESTART_EXPIRED)");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // ROUTING ENGINE HELPERS (Linear, Condition, Parallel Split/Join)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private void enterPhase(UUID tenantId, WorkflowInstance instance, List<WorkflowPhase> phases,
+                            WorkflowPhase phase, UUID actorId) {
+        switch (phase.getNodeType()) {
+            case HUMAN_TASK, APPROVAL -> {
+                instance.advanceToPhase(phase.getId());
+                instanceRepo.save(instance);
+                WorkflowTask created = taskRepo.save(new WorkflowTask(
+                        tenantId, instance.getId(), phase.getId(),
+                        phase.getTargetDepartmentId(), phase.getTargetRoleCode()));
+                slaService.startTaskSla(tenantId, instance.getOrganizationId(),
+                        instance.getId(), created.getId(), phase.getId(), Instant.now());
+                notificationService.recordOutboxEvent(tenantId, "WORKFLOW_TASK", created.getId(),
+                        "TASK_QUEUED", "{\"instanceId\":\"" + instance.getId() + "\"}");
+            }
+            case CONDITION -> {
+                List<WorkflowCondition> conds = definitionService.listConditionsForPhase(tenantId, phase.getId());
+                if (conds.isEmpty()) {
+                    throw new IllegalStateException("CONDITION phase has no configured condition: " + phase.getId());
+                }
+                WorkflowCondition cond = conds.get(0);
+                boolean matched = conditionEvaluator.evaluate(cond.getExpression(), instance.getFormDataJson());
+                UUID nextId = matched ? cond.getTruePhaseId() : cond.getFalsePhaseId();
+                WorkflowPhase target = phases.stream()
+                        .filter(p -> p.getId().equals(nextId))
+                        .findFirst()
+                        .orElseThrow(() -> new IllegalStateException("Condition target phase not found: " + nextId));
+                enterPhase(tenantId, instance, phases, target, actorId);
+            }
+            case PARALLEL_SPLIT -> {
+                List<WorkflowPhase> branchPhases = new ArrayList<>();
+                UUID joinPhaseId = null;
+                boolean insideSplit = false;
+                for (WorkflowPhase p : phases) {
+                    if (insideSplit) {
+                        if (p.getNodeType() == NodeType.JOIN) {
+                            joinPhaseId = p.getId();
+                            break;
+                        }
+                        if (p.getNodeType() == NodeType.HUMAN_TASK || p.getNodeType() == NodeType.APPROVAL) {
+                            branchPhases.add(p);
+                        }
+                    }
+                    if (p.getId().equals(phase.getId())) {
+                        insideSplit = true;
+                    }
+                }
+                if (branchPhases.isEmpty()) {
+                    throw new IllegalStateException("PARALLEL_SPLIT has no branch tasks before JOIN.");
+                }
+                instance.advanceToPhase(phase.getId());
+                instanceRepo.save(instance);
+                int idx = 1;
+                for (WorkflowPhase bp : branchPhases) {
+                    String branchId = "branch-" + (idx++);
+                    branchRepo.save(new WorkflowParallelBranch(
+                            tenantId, instance.getId(), phase.getId(), joinPhaseId, branchId, bp.getId()));
+                    taskRepo.save(new WorkflowTask(
+                            tenantId, instance.getId(), bp.getId(),
+                            bp.getTargetDepartmentId(), bp.getTargetRoleCode(), branchId));
+                }
+            }
+            case END -> {
+                instance.complete();
+                instanceRepo.save(instance);
+                slaService.completeInstanceSlas(tenantId, instance.getId());
+                historyRepo.save(new WorkflowInstanceHistory(
+                        tenantId, instance.getId(), null, actorId, "COMPLETED", null));
+                notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
+                        "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
+            }
+            default -> {
+                Optional<WorkflowPhase> next = findNextSequentialPhase(tenantId, phases, phase.getId());
+                if (next.isPresent()) {
+                    enterPhase(tenantId, instance, phases, next.get(), actorId);
+                } else {
+                    instance.complete();
+                    instanceRepo.save(instance);
+                }
+            }
+        }
+    }
+
+    private Optional<WorkflowPhase> findNextSequentialPhase(UUID tenantId, List<WorkflowPhase> orderedPhases,
+                                                            UUID currentPhaseId) {
+        // Collect all phases that are explicit branch targets of CONDITION nodes so we don't fall through into sibling branches
+        Set<UUID> conditionBranchTargets = new HashSet<>();
+        for (WorkflowPhase p : orderedPhases) {
+            if (p.getNodeType() == NodeType.CONDITION) {
+                for (WorkflowCondition c : definitionService.listConditionsForPhase(tenantId, p.getId())) {
+                    conditionBranchTargets.add(c.getTruePhaseId());
+                    conditionBranchTargets.add(c.getFalsePhaseId());
+                }
+            }
+        }
+
+        boolean passedCurrent = false;
+        for (WorkflowPhase p : orderedPhases) {
+            if (passedCurrent) {
+                if (p.getNodeType() == NodeType.END) {
+                    return Optional.of(p);
+                }
+                if (conditionBranchTargets.contains(p.getId())) {
+                    // Sibling branch of a condition we didn't take — skip it
+                    continue;
+                }
+                if (p.getNodeType() != NodeType.START && p.getNodeType() != NodeType.FORM && p.getNodeType() != NodeType.JOIN) {
+                    return Optional.of(p);
+                }
+            }
+            if (p.getId().equals(currentPhaseId)) {
+                passedCurrent = true;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private WorkflowInstance requireInstance(UUID tenantId, UUID instanceId) {
+        return instanceRepo.findByIdAndTenantId(instanceId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowInstance not found: " + instanceId));
+    }
+
+    private WorkflowTask requireTask(UUID tenantId, UUID instanceId, UUID taskId) {
+        WorkflowTask task = taskRepo.findByIdAndTenantId(taskId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
+        if (!task.getInstanceId().equals(instanceId)) {
+            throw new ResourceNotFoundException("WorkflowTask not found in instance: " + taskId);
+        }
+        return task;
+    }
+}

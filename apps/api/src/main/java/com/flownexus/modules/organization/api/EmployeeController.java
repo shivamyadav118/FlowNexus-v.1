@@ -1,0 +1,125 @@
+package com.flownexus.modules.organization.api;
+
+import com.flownexus.modules.identity.domain.TenantUser;
+import com.flownexus.modules.organization.application.EmployeeLifecycleService;
+import com.flownexus.modules.organization.application.InvitationService;
+import com.flownexus.modules.organization.domain.Invitation;
+import com.flownexus.modules.organization.domain.MembershipHistory;
+import com.flownexus.sharedkernel.security.RoleConstants;
+import com.flownexus.sharedkernel.security.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api")
+public class EmployeeController {
+
+    private final EmployeeLifecycleService employeeService;
+    private final InvitationService invitationService;
+
+    public EmployeeController(EmployeeLifecycleService employeeService, InvitationService invitationService) {
+        this.employeeService = employeeService;
+        this.invitationService = invitationService;
+    }
+
+    // ── Employees ────────────────────────────────────────────────────────────
+
+    @GetMapping("/employees")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public List<EmployeeResponse> listEmployees() {
+        return employeeService.listByTenant(TenantContext.requireTenantId()).stream().map(EmployeeResponse::from).toList();
+    }
+
+    @GetMapping("/employees/{userId}")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
+    public EmployeeResponse getEmployee(@PathVariable UUID userId) {
+        return EmployeeResponse.from(employeeService.getEmployee(TenantContext.requireTenantId(), userId));
+    }
+
+    @PostMapping("/employees/{userId}/deactivate")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public EmployeeResponse deactivate(@PathVariable UUID userId, @RequestBody(required = false) ReasonRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return EmployeeResponse.from(employeeService.deactivate(principal.tenantId(), userId, principal, req == null ? null : req.reason()));
+    }
+
+    @PostMapping("/employees/{userId}/reactivate")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public EmployeeResponse reactivate(@PathVariable UUID userId, @RequestBody(required = false) ReasonRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return EmployeeResponse.from(employeeService.reactivate(principal.tenantId(), userId, principal, req == null ? null : req.reason()));
+    }
+
+    @GetMapping("/employees/{userId}/membership-history")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public List<MembershipResponse> membershipHistory(@PathVariable UUID userId) {
+        return employeeService.getMembershipHistory(TenantContext.requireTenantId(), userId)
+                .stream().map(MembershipResponse::from).toList();
+    }
+
+    // ── Invitations ──────────────────────────────────────────────────────────
+
+    @PostMapping("/departments/{deptId}/invitations")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public InvitationService.InvitationResult invite(@PathVariable UUID deptId, @Valid @RequestBody InviteRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return invitationService.invite(
+                principal.tenantId(), principal.organizationId(),
+                req.email(), req.displayName(), deptId, req.teamId(), req.roleCode(), principal
+        );
+    }
+
+    @GetMapping("/departments/{deptId}/invitations")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public List<InvitationResponse> listInvitations(@PathVariable UUID deptId) {
+        return invitationService.listByDepartment(TenantContext.requireTenantId(), deptId)
+                .stream().map(InvitationResponse::from).toList();
+    }
+
+    @PostMapping("/invitations/accept")
+    @ResponseStatus(HttpStatus.CREATED)
+    public EmployeeResponse acceptInvitation(@Valid @RequestBody AcceptRequest req) {
+        return EmployeeResponse.from(invitationService.acceptInvitation(req.token(), req.password()));
+    }
+
+    // ── Records ──────────────────────────────────────────────────────────────
+
+    public record ReasonRequest(String reason) {}
+
+    public record InviteRequest(
+            @NotBlank @Email String email,
+            @NotBlank String displayName,
+            @NotNull UUID teamId,
+            @NotBlank String roleCode
+    ) {}
+
+    public record AcceptRequest(@NotBlank String token, @NotBlank String password) {}
+
+    public record EmployeeResponse(UUID id, UUID tenantId, String email, String displayName, String status, UUID departmentId, UUID teamId) {
+        static EmployeeResponse from(TenantUser u) {
+            return new EmployeeResponse(u.getId(), u.getTenantId(), u.getNormalizedEmail(), u.getDisplayName(), u.getStatus().name(), u.getPrimaryDepartmentId(), u.getPrimaryTeamId());
+        }
+    }
+
+    public record InvitationResponse(UUID id, String email, String displayName, UUID departmentId, UUID teamId, String roleCode, String status, Instant expiresAt) {
+        static InvitationResponse from(Invitation inv) {
+            return new InvitationResponse(inv.getId(), inv.getNormalizedEmail(), inv.getDisplayName(), inv.getDepartmentId(), inv.getTeamId(), inv.getRoleCode(), inv.getStatus().name(), inv.getExpiresAt());
+        }
+    }
+
+    public record MembershipResponse(UUID userId, UUID departmentId, UUID teamId, Instant validFrom, Instant validTo) {
+        static MembershipResponse from(MembershipHistory mh) {
+            return new MembershipResponse(mh.getUserId(), mh.getDepartmentId(), mh.getTeamId(), mh.getValidFrom(), mh.getValidTo());
+        }
+    }
+}
