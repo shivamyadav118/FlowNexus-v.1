@@ -27,16 +27,16 @@ public class QueueController {
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @RequestParam(required = false) UUID departmentId,
             @RequestParam(required = false) String roleCode) {
-        return ResponseEntity.ok(runtimeService.listQueuedTasks(principal.tenantId(), departmentId, roleCode));
+        return ResponseEntity.ok(runtimeService.listQueuedTasks(
+                principal.tenantId(), principal.actorId(), principal.roles(), departmentId, roleCode));
     }
 
     @PostMapping("/{taskId}/claim")
     public ResponseEntity<WorkflowTask> claim(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID taskId) {
-        String primaryRole = principal.roles().stream().findFirst().orElse("EMPLOYEE");
         return ResponseEntity.ok(runtimeService.claimTask(
-                principal.tenantId(), principal.organizationId(), taskId, principal.actorId(), primaryRole));
+                principal.tenantId(), principal.organizationId(), taskId, principal.actorId(), principal.roles()));
     }
 
     @PostMapping("/{taskId}/reassign")
@@ -46,8 +46,8 @@ public class QueueController {
             @RequestBody ReassignRequest req) {
         return ResponseEntity.ok(runtimeService.reassignTask(
                 principal.tenantId(), principal.organizationId(), taskId,
-                principal.actorId(), principal.roles(), req.newAssigneeId()));
+                principal.actorId(), principal.roles(), req.newAssigneeId(), req.reason()));
     }
 
-    public record ReassignRequest(UUID newAssigneeId) {}
+    public record ReassignRequest(UUID newAssigneeId, String reason) {}
 }

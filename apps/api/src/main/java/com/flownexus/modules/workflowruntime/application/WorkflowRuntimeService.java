@@ -1,17 +1,22 @@
 package com.flownexus.modules.workflowruntime.application;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flownexus.modules.audit.application.AuditService;
 import com.flownexus.modules.identity.application.IdentityUserService;
 import com.flownexus.modules.identity.domain.TenantUser;
 import com.flownexus.modules.notifications.application.NotificationService;
 import com.flownexus.modules.sla.application.SlaService;
 import com.flownexus.modules.workflowdefinition.application.WorkflowDefinitionService;
+import com.flownexus.modules.workflowdefinition.domain.FieldType;
 import com.flownexus.modules.workflowdefinition.domain.NodeType;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowCondition;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowDefinition;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowDefinitionStatus;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowFormField;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowPhase;
 import com.flownexus.modules.workflowruntime.domain.*;
+import com.flownexus.modules.workflowruntime.infrastructure.TaskReassignmentHistoryRepository;
 import com.flownexus.modules.workflowruntime.infrastructure.WorkflowInstanceHistoryRepository;
 import com.flownexus.modules.workflowruntime.infrastructure.WorkflowInstanceRepository;
 import com.flownexus.modules.workflowruntime.infrastructure.WorkflowParallelBranchRepository;
@@ -32,6 +37,7 @@ public class WorkflowRuntimeService {
     private final WorkflowInstanceRepository instanceRepo;
     private final WorkflowTaskRepository taskRepo;
     private final WorkflowInstanceHistoryRepository historyRepo;
+    private final TaskReassignmentHistoryRepository reassignmentHistoryRepo;
     private final WorkflowParallelBranchRepository branchRepo;
     private final WorkflowDefinitionService definitionService;
     private final ConditionEvaluator conditionEvaluator;
@@ -39,20 +45,24 @@ public class WorkflowRuntimeService {
     private final AuditService auditService;
     private final SlaService slaService;
     private final NotificationService notificationService;
+    private final ObjectMapper objectMapper;
 
     public WorkflowRuntimeService(WorkflowInstanceRepository instanceRepo,
                                   WorkflowTaskRepository taskRepo,
                                   WorkflowInstanceHistoryRepository historyRepo,
+                                  TaskReassignmentHistoryRepository reassignmentHistoryRepo,
                                   WorkflowParallelBranchRepository branchRepo,
                                   WorkflowDefinitionService definitionService,
                                   ConditionEvaluator conditionEvaluator,
                                   IdentityUserService identityUserService,
                                   AuditService auditService,
                                   SlaService slaService,
-                                  NotificationService notificationService) {
+                                  NotificationService notificationService,
+                                  ObjectMapper objectMapper) {
         this.instanceRepo = instanceRepo;
         this.taskRepo = taskRepo;
         this.historyRepo = historyRepo;
+        this.reassignmentHistoryRepo = reassignmentHistoryRepo;
         this.branchRepo = branchRepo;
         this.definitionService = definitionService;
         this.conditionEvaluator = conditionEvaluator;
@@ -60,6 +70,7 @@ public class WorkflowRuntimeService {
         this.auditService = auditService;
         this.slaService = slaService;
         this.notificationService = notificationService;
+        this.objectMapper = objectMapper;
     }
 
     public WorkflowInstance createDraft(UUID tenantId, UUID organizationId,
@@ -111,6 +122,7 @@ public class WorkflowRuntimeService {
         }
 
         UUID pinnedVersionId = def.getCurrentPublishedVersionId();
+        validateFormData(tenantId, pinnedVersionId, instance.getFormDataJson());
         List<WorkflowPhase> phases = definitionService.listPhases(tenantId, pinnedVersionId);
 
         String cleanKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
@@ -154,11 +166,37 @@ public class WorkflowRuntimeService {
         return taskRepo.findAllByTenantIdAndStatus(tenantId, TaskStatus.QUEUED);
     }
 
+    public List<WorkflowTask> listQueuedTasks(UUID tenantId, UUID actorId, Set<String> actorRoles,
+                                            UUID departmentId, String roleCode) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        UUID effectiveDeptId = departmentId;
+        if (!isOrgAdmin) {
+            UUID userDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
+                    .map(TenantUser::getPrimaryDepartmentId)
+                    .orElse(null);
+            if (departmentId != null && !departmentId.equals(userDept)) {
+                throw new AccessDeniedException("Cannot query queued tasks for another department.");
+            }
+            if (effectiveDeptId == null && userDept != null) {
+                effectiveDeptId = userDept;
+            }
+        }
+        return listQueuedTasks(tenantId, effectiveDeptId, roleCode);
+    }
+
     public WorkflowTask claimTask(UUID tenantId, UUID organizationId, UUID taskId,
                                   UUID actorId, String actorRole) {
+        return claimTask(tenantId, organizationId, taskId, actorId,
+                actorRole == null ? Set.of() : Set.of(actorRole));
+    }
+
+    public WorkflowTask claimTask(UUID tenantId, UUID organizationId, UUID taskId,
+                                  UUID actorId, Set<String> actorRoles) {
         // Ensure task exists and belongs to tenant (non-disclosing 404 otherwise)
         WorkflowTask existing = taskRepo.findByIdAndTenantId(taskId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
+
+        verifyQueueEligibility(tenantId, existing, actorId, actorRoles);
 
         int updated = taskRepo.claimQueuedTask(taskId, tenantId, actorId, Instant.now());
         if (updated == 0) {
@@ -168,13 +206,18 @@ public class WorkflowRuntimeService {
         WorkflowTask claimed = taskRepo.findByIdAndTenantId(taskId, tenantId).orElseThrow();
         historyRepo.save(new WorkflowInstanceHistory(
                 tenantId, existing.getInstanceId(), taskId, actorId, "CLAIMED", null));
-        auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+        auditService.recordTenantEvent(tenantId, organizationId, actorId, primaryRole(actorRoles),
                 "WORKFLOW_TASK", taskId.toString(), "CLAIM", "API", null);
         return claimed;
     }
 
     public WorkflowTask reassignTask(UUID tenantId, UUID organizationId, UUID taskId,
                                      UUID actorId, Set<String> actorRoles, UUID newAssigneeId) {
+        return reassignTask(tenantId, organizationId, taskId, actorId, actorRoles, newAssigneeId, null);
+    }
+
+    public WorkflowTask reassignTask(UUID tenantId, UUID organizationId, UUID taskId,
+                                     UUID actorId, Set<String> actorRoles, UUID newAssigneeId, String reason) {
         boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
         boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
         if (!isOrgAdmin && !isDeptManager) {
@@ -196,8 +239,21 @@ public class WorkflowRuntimeService {
         identityUserService.findByIdAndTenantId(newAssigneeId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Target assignee not found: " + newAssigneeId));
 
+        UUID previousAssigneeId = task.getAssigneeId();
         task.reassign(newAssigneeId); // preserves originalClaimantId
         task = taskRepo.save(task);
+
+        reassignmentHistoryRepo.save(new TaskReassignmentHistory(
+                UUID.randomUUID(),
+                tenantId,
+                organizationId,
+                taskId,
+                previousAssigneeId,
+                newAssigneeId,
+                actorId,
+                reason,
+                Instant.now()
+        ));
 
         historyRepo.save(new WorkflowInstanceHistory(
                 tenantId, task.getInstanceId(), taskId, actorId, "REASSIGNED",
@@ -214,11 +270,19 @@ public class WorkflowRuntimeService {
 
     public WorkflowInstance approveTask(UUID tenantId, UUID organizationId, UUID instanceId,
                                         UUID taskId, UUID actorId, String actorRole, String comment) {
+        return approveTask(tenantId, organizationId, instanceId, taskId, actorId,
+                actorRole == null ? Set.of() : Set.of(actorRole), comment);
+    }
+
+    public WorkflowInstance approveTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                        UUID taskId, UUID actorId, Set<String> actorRoles, String comment) {
         WorkflowInstance instance = requireInstance(tenantId, instanceId);
         if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
             throw new IllegalStateException("Instance is not IN_PROGRESS.");
         }
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+        verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, false);
+        String actorRole = primaryRole(actorRoles);
         task.complete(actorId, comment);
         taskRepo.save(task);
         slaService.completeTaskSla(tenantId, taskId);
@@ -254,6 +318,8 @@ public class WorkflowRuntimeService {
                 instance = instanceRepo.save(instance);
                 historyRepo.save(new WorkflowInstanceHistory(
                         tenantId, instance.getId(), null, actorId, "COMPLETED", null));
+                notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
+                        "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
             }
         } else {
             Optional<WorkflowPhase> nextPhase = findNextSequentialPhase(tenantId, phases, task.getPhaseId());
@@ -264,6 +330,8 @@ public class WorkflowRuntimeService {
                 instance = instanceRepo.save(instance);
                 historyRepo.save(new WorkflowInstanceHistory(
                         tenantId, instance.getId(), null, actorId, "COMPLETED", null));
+                notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
+                        "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
             }
         }
 
@@ -275,8 +343,17 @@ public class WorkflowRuntimeService {
     public WorkflowInstance rejectTask(UUID tenantId, UUID organizationId, UUID instanceId,
                                        UUID taskId, UUID actorId, String actorRole,
                                        String reasonCode, String explanation) {
+        return rejectTask(tenantId, organizationId, instanceId, taskId, actorId,
+                actorRole == null ? Set.of() : Set.of(actorRole), reasonCode, explanation);
+    }
+
+    public WorkflowInstance rejectTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                       UUID taskId, UUID actorId, Set<String> actorRoles,
+                                       String reasonCode, String explanation) {
         WorkflowInstance instance = requireInstance(tenantId, instanceId);
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+        verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, false);
+        String actorRole = primaryRole(actorRoles);
 
         instance.reject(reasonCode, explanation);
         task.reject(actorId, explanation != null ? explanation : reasonCode);
@@ -313,8 +390,17 @@ public class WorkflowRuntimeService {
     public WorkflowInstance sendBackTask(UUID tenantId, UUID organizationId, UUID instanceId,
                                          UUID taskId, UUID actorId, String actorRole,
                                          String sentBackFieldsJson, String comment) {
+        return sendBackTask(tenantId, organizationId, instanceId, taskId, actorId,
+                actorRole == null ? Set.of() : Set.of(actorRole), sentBackFieldsJson, comment);
+    }
+
+    public WorkflowInstance sendBackTask(UUID tenantId, UUID organizationId, UUID instanceId,
+                                         UUID taskId, UUID actorId, Set<String> actorRoles,
+                                         String sentBackFieldsJson, String comment) {
         WorkflowInstance instance = requireInstance(tenantId, instanceId);
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
+        verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, true);
+        String actorRole = primaryRole(actorRoles);
 
         instance.sendBack(sentBackFieldsJson);
         task.sendBack(actorId, comment);
@@ -335,6 +421,8 @@ public class WorkflowRuntimeService {
         if (!instance.getRequesterId().equals(actorId)) {
             throw new AccessDeniedException("Only the requester can resubmit a sent-back instance.");
         }
+        String effectiveFormData = updatedFormDataJson != null ? updatedFormDataJson : instance.getFormDataJson();
+        validateFormData(tenantId, instance.getWorkflowVersionId(), effectiveFormData);
         instance.resubmit(updatedFormDataJson);
         instance = instanceRepo.save(instance);
 
@@ -382,6 +470,8 @@ public class WorkflowRuntimeService {
         historyRepo.save(new WorkflowInstanceHistory(
                 tenantId, instance.getId(), null, actorId, "CANCELLED", msg));
 
+        notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
+                "INSTANCE_CANCELLED", "Workflow Cancelled", "Your workflow instance was cancelled: " + msg);
         auditService.recordTenantEvent(tenantId, organizationId, actorId,
                 isOrgAdmin ? RoleConstants.TENANT_ORG_ADMIN : RoleConstants.TENANT_EMPLOYEE,
                 "WORKFLOW_INSTANCE", instance.getId().toString(), "CANCEL", "API", msg);
@@ -394,8 +484,29 @@ public class WorkflowRuntimeService {
     }
 
     @Transactional(readOnly = true)
-    public List<WorkflowInstance> listInstances(UUID tenantId) {
-        return instanceRepo.findAllByTenantId(tenantId);
+    public WorkflowInstance getInstance(UUID tenantId, UUID instanceId, UUID actorId, Set<String> actorRoles) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        verifyInstanceVisibility(tenantId, instance, actorId, actorRoles);
+        return instance;
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstance> listInstances(UUID tenantId, UUID requesterId, Set<String> actorRoles) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (isOrgAdmin) {
+            return instanceRepo.findAllByTenantId(tenantId);
+        }
+        boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
+        if (isDeptManager) {
+            UUID deptId = identityUserService.findByIdAndTenantId(requesterId, tenantId)
+                    .map(TenantUser::getPrimaryDepartmentId)
+                    .orElse(null);
+            if (deptId != null) {
+                return instanceRepo.findAllVisibleToDeptManager(tenantId, requesterId, deptId);
+            }
+        }
+        // Default: employee — own instances only
+        return instanceRepo.findAllByTenantIdAndRequesterId(tenantId, requesterId);
     }
 
     @Transactional(readOnly = true)
@@ -405,9 +516,44 @@ public class WorkflowRuntimeService {
     }
 
     @Transactional(readOnly = true)
+    public List<WorkflowTask> listTasks(UUID tenantId, UUID instanceId, UUID actorId, Set<String> actorRoles) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        verifyInstanceVisibility(tenantId, instance, actorId, actorRoles);
+        return taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId);
+    }
+
+    @Transactional(readOnly = true)
     public List<WorkflowInstanceHistory> listHistory(UUID tenantId, UUID instanceId) {
         requireInstance(tenantId, instanceId);
         return historyRepo.findAllByInstanceIdAndTenantIdOrderByCreatedAtAsc(instanceId, tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstanceHistory> listHistory(UUID tenantId, UUID instanceId, UUID actorId, Set<String> actorRoles) {
+        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        verifyInstanceVisibility(tenantId, instance, actorId, actorRoles);
+        return historyRepo.findAllByInstanceIdAndTenantIdOrderByCreatedAtAsc(instanceId, tenantId);
+    }
+
+    private void verifyInstanceVisibility(UUID tenantId, WorkflowInstance instance, UUID actorId, Set<String> actorRoles) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (isOrgAdmin || instance.getRequesterId().equals(actorId)) {
+            return;
+        }
+        List<WorkflowTask> tasks = taskRepo.findAllByInstanceIdAndTenantId(instance.getId(), tenantId);
+        if (tasks.stream().anyMatch(t -> actorId.equals(t.getAssigneeId()))) {
+            return;
+        }
+        boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
+        if (isDeptManager) {
+            UUID mgrDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
+                    .map(TenantUser::getPrimaryDepartmentId)
+                    .orElse(null);
+            if (mgrDept != null && tasks.stream().anyMatch(t -> mgrDept.equals(t.getTargetDepartmentId()))) {
+                return;
+            }
+        }
+        throw new AccessDeniedException("You do not have permission to view this workflow instance.");
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -609,5 +755,123 @@ public class WorkflowRuntimeService {
             throw new ResourceNotFoundException("WorkflowTask not found in instance: " + taskId);
         }
         return task;
+    }
+
+    private void validateFormData(UUID tenantId, UUID versionId, String formDataJson) {
+        if (versionId == null) {
+            return;
+        }
+        List<WorkflowFormField> fields = definitionService.listFormFields(tenantId, versionId);
+        if (fields.isEmpty()) {
+            return;
+        }
+        Map<String, Object> data;
+        try {
+            if (formDataJson == null || formDataJson.isBlank()) {
+                data = Map.of();
+            } else {
+                data = objectMapper.readValue(formDataJson, new TypeReference<>() {});
+            }
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid formDataJson payload");
+        }
+        for (WorkflowFormField field : fields) {
+            Object rawVal = data.get(field.getFieldKey());
+            boolean missing = rawVal == null || (rawVal instanceof String s && s.isBlank());
+            if (field.isRequired() && missing) {
+                throw new IllegalArgumentException("Missing required form field: " + field.getFieldKey());
+            }
+            if (!missing) {
+                validateFieldType(field, rawVal);
+            }
+        }
+    }
+
+    private void validateFieldType(WorkflowFormField field, Object rawVal) {
+        if (field.getFieldType() == FieldType.number || field.getFieldType() == FieldType.amount) {
+            if (!(rawVal instanceof Number)) {
+                try {
+                    new java.math.BigDecimal(rawVal.toString().trim());
+                } catch (NumberFormatException ex) {
+                    throw new IllegalArgumentException("Field must be a number: " + field.getFieldKey());
+                }
+            }
+        } else if (field.getFieldType() == FieldType.date) {
+            String s = rawVal.toString().trim();
+            try {
+                java.time.LocalDate.parse(s);
+            } catch (Exception e1) {
+                try {
+                    Instant.parse(s);
+                } catch (Exception e2) {
+                    throw new IllegalArgumentException("Field must be a valid ISO date: " + field.getFieldKey());
+                }
+            }
+        } else if (field.getFieldType() == FieldType.dropdown
+                && field.getOptionsJson() != null && !field.getOptionsJson().isBlank()) {
+            try {
+                List<String> allowed = objectMapper.readValue(field.getOptionsJson(), new TypeReference<>() {});
+                if (!allowed.isEmpty() && !allowed.contains(rawVal.toString())) {
+                    throw new IllegalArgumentException("Invalid option for field: " + field.getFieldKey());
+                }
+            } catch (IllegalArgumentException ex) {
+                throw ex;
+            } catch (Exception ignored) {
+                // Non-array optionsJson metadata; skip strict option match
+            }
+        }
+    }
+
+    private void verifyQueueEligibility(UUID tenantId, WorkflowTask task, UUID actorId, Set<String> actorRoles) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (isOrgAdmin) {
+            return;
+        }
+        if (task.getTargetDepartmentId() != null) {
+            UUID userDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
+                    .map(TenantUser::getPrimaryDepartmentId)
+                    .orElse(null);
+            if (userDept == null || !userDept.equals(task.getTargetDepartmentId())) {
+                throw new AccessDeniedException("User does not belong to the target department queue.");
+            }
+        }
+        if (task.getTargetRoleCode() != null && task.getTargetRoleCode().startsWith("ROLE_")) {
+            if (actorRoles == null || !actorRoles.contains(task.getTargetRoleCode())) {
+                throw new AccessDeniedException("User does not hold the required queue role: " + task.getTargetRoleCode());
+            }
+        }
+    }
+
+    private void verifyTaskActionAuthorization(UUID tenantId, WorkflowTask task, UUID actorId,
+                                               Set<String> actorRoles, boolean allowDeptManagerOverride) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (isOrgAdmin) {
+            return;
+        }
+        if (allowDeptManagerOverride && actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER)) {
+            if (task.getTargetDepartmentId() == null) {
+                return;
+            }
+            UUID mgrDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
+                    .map(TenantUser::getPrimaryDepartmentId)
+                    .orElse(null);
+            if (mgrDept != null && mgrDept.equals(task.getTargetDepartmentId())) {
+                return;
+            }
+        }
+        if (task.getAssigneeId() != null) {
+            if (!task.getAssigneeId().equals(actorId)) {
+                throw new AccessDeniedException("Task is assigned to another user.");
+            }
+            return;
+        }
+        verifyQueueEligibility(tenantId, task, actorId, actorRoles);
+    }
+
+    private static String primaryRole(Set<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            return RoleConstants.TENANT_EMPLOYEE;
+        }
+        return roles.iterator().next();
     }
 }

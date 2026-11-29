@@ -32,7 +32,16 @@ public class SecurityConfig {
                         .accessDeniedHandler((req, res, ex) -> res.sendError(HttpServletResponse.SC_FORBIDDEN, "Forbidden"))
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/login", "/api/platform/auth/login", "/api/invitations/accept", "/actuator/health").permitAll()
+                        .requestMatchers(
+                                "/api/auth/identify-organization",
+                                "/api/auth/login",
+                                "/api/auth/refresh",
+                                "/api/auth/forgot-password",
+                                "/api/auth/reset-password",
+                                "/api/platform/auth/login",
+                                "/api/invitations/accept",
+                                "/actuator/health"
+                        ).permitAll()
                         .requestMatchers("/api/platform/**").hasAuthority(RoleConstants.SCOPE_PLATFORM)
                         .requestMatchers("/api/**").hasAuthority(RoleConstants.SCOPE_TENANT)
                         .anyRequest().authenticated()

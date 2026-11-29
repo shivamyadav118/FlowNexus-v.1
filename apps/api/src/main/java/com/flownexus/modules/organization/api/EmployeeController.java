@@ -54,9 +54,18 @@ public class EmployeeController {
 
     @PostMapping("/employees/{userId}/reactivate")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
-    public EmployeeResponse reactivate(@PathVariable UUID userId, @RequestBody(required = false) ReasonRequest req) {
+    public EmployeeResponse reactivate(@PathVariable UUID userId, @Valid @RequestBody(required = false) ReactivateRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return EmployeeResponse.from(employeeService.reactivate(principal.tenantId(), userId, principal, req == null ? null : req.reason()));
+        return EmployeeResponse.from(employeeService.reactivate(
+                principal.tenantId(),
+                userId,
+                principal,
+                req == null ? null : req.reason(),
+                req == null ? null : req.verifiedIdentity(),
+                req == null ? null : req.departmentId(),
+                req == null ? null : req.teamId(),
+                req == null ? null : req.roleCodes()
+        ));
     }
 
     @GetMapping("/employees/{userId}/membership-history")
@@ -86,6 +95,13 @@ public class EmployeeController {
                 .stream().map(InvitationResponse::from).toList();
     }
 
+    @PostMapping("/departments/{deptId}/invitations/{invitationId}/resend")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public InvitationService.InvitationResult resendInvitation(@PathVariable UUID deptId, @PathVariable UUID invitationId) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return invitationService.resendInvitation(principal.tenantId(), deptId, invitationId, principal);
+    }
+
     @PostMapping("/invitations/accept")
     @ResponseStatus(HttpStatus.CREATED)
     public EmployeeResponse acceptInvitation(@Valid @RequestBody AcceptRequest req) {
@@ -95,6 +111,8 @@ public class EmployeeController {
     // ── Records ──────────────────────────────────────────────────────────────
 
     public record ReasonRequest(String reason) {}
+
+    public record ReactivateRequest(String reason, String verifiedIdentity, UUID departmentId, UUID teamId, List<String> roleCodes) {}
 
     public record InviteRequest(
             @NotBlank @Email String email,

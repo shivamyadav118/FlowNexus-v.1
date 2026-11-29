@@ -264,6 +264,52 @@
   - `mvn.cmd -o -f "e:\Nexora v.1\apps\api\pom.xml" test` (`BypassSandbox: true`) → `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS` (`ModuleBoundaryTest`: 2, `Phase1`: 3, `Phase2`: 4, `Phase3`: 5, `Phase4`: 5, `Phase5`: 4, `Phase6`: 3, `Phase7`: 3, `Phase8And9`: 2).
 - **Project Status:** **All Phases 0–9 implemented and verified.**
 
+---
+
+## Phase 4 (Remediation & Runtime Hardening) — Core Workflow Runtime, Email Delivery & Dev DB V11
+
+- **Phase:** Phase 4 — Drafts, core workflow runtime, and Phase 3 security acceptance conditions
+- **Status:** `complete`
+- **Repository baseline / relevant files:**
+  - `apps/api/pom.xml`, `apps/api/src/main/resources/application.yml`
+  - `apps/api/src/main/java/com/flownexus/modules/identity/application/SmtpPasswordResetEmailSender.java`
+  - `apps/api/src/main/java/com/flownexus/modules/identity/application/LoggingPasswordResetEmailSender.java`
+  - `apps/api/src/main/java/com/flownexus/modules/workflowdefinition/application/WorkflowDefinitionService.java`, `api/WorkflowDefinitionController.java`
+  - `apps/api/src/main/java/com/flownexus/modules/workflowruntime/application/WorkflowRuntimeService.java`, `api/WorkflowRuntimeController.java`, `api/QueueController.java`
+  - `apps/web/src/api/client.ts`, `apps/web/src/pages/EmployeeDashboard.tsx`, `apps/web/src/pages/DeptManagerDashboard.tsx`
+  - `docs/adr/0002-phase4-security-and-runtime-decisions.md`
+- **Code and schema changes:**
+  - **Dev PostgreSQL Upgrade:** Migrated `flownexus-postgres` (`localhost:5432/flownexus`) cleanly from `V9` to `V11` via Flyway (`V10__rbac_constraint_hardening.sql`, `V11__rbac_pg_nulls_not_distinct.sql`); all 11 migrations verified `success = t` without deleting data or Docker volumes.
+  - **SMTP Email Delivery (P0):** Added `spring-boot-starter-mail`; implemented `SmtpPasswordResetEmailSender` (`@Profile("!dev & !test")`) and restricted `LoggingPasswordResetEmailSender` to `@Profile({"dev", "test"})`. Raw reset tokens are never logged.
+  - **Workflow Form & Runtime Hardening:** Exposed `POST/GET /api/workflows/{id}/versions/{versionId}/fields`, added server-side required/type validation (`number`, `amount`, `date`, `dropdown`) on `submit`/`resubmit`, enforced department/role/assignee authorization on `claimTask`/`approveTask`/`rejectTask`/`sendBackTask`, and ensured `INSTANCE_COMPLETED`/`INSTANCE_CANCELLED` notifications.
+  - **Frontend UI:** Wired `EmployeeDashboard.tsx` (start published workflow, dynamic form fields, save/edit/submit drafts, correct & resubmit sent-back requests, cancel with category+explanation, notifications) and `DeptManagerDashboard.tsx` (department role queue claim, approve, send back, reject).
+  - **Documentation:** Recorded `docs/adr/0002-phase4-security-and-runtime-decisions.md` covering SMTP delivery, admin-confirmed `verifiedIdentity` limitation, and distributed rate-limiting / trusted proxy IP tracking.
+- **Checks run:**
+  - `mvn.cmd -B -o -f "apps\api\pom.xml" test` (`BypassSandbox: true`) → `Tests run: 39, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS` (including `ModuleBoundaryTest`, `Phase4WorkflowRuntimeTest` (6), `SmtpPasswordResetEmailSenderTest` (2)).
+  - `npm --prefix "e:\Nexora v.1\apps\web" run build` → `tsc && vite build: 50 modules transformed, 0 errors, built in 6.52s`.
+  - Dev PostgreSQL `flyway_schema_history` verified at `V1–V11`, `success = t` (11 rows).
+
+---
+
+## Phase 4 Audit Remediation & Verification (P0, P1, P2 & PostgreSQL Concurrency)
+
+- **Phase:** Phase 4 Audit Remediation
+- **Status:** `complete`
+- **Relevant files:**
+  - `apps/api/src/main/java/com/flownexus/modules/workflowruntime/infrastructure/WorkflowInstanceRepository.java` (`findAllVisibleToDeptManager`)
+  - `apps/api/src/main/java/com/flownexus/modules/workflowruntime/application/WorkflowRuntimeService.java` (role-scoped `listInstances`, `getInstance`, `listTasks`, `listHistory`, `listQueuedTasks`, `verifyInstanceVisibility`)
+  - `apps/api/src/main/java/com/flownexus/modules/workflowruntime/api/WorkflowRuntimeController.java`, `QueueController.java`
+  - `apps/api/src/main/java/com/flownexus/modules/dashboards/application/DashboardService.java`, `api/DashboardController.java`
+  - `apps/web/src/pages/EmployeeDashboard.tsx`, `DeptManagerDashboard.tsx` (in-flight button disabling)
+  - `apps/api/src/test/java/com/flownexus/integration/Phase4VisibilityAndAuthorizationTest.java` (3 tests)
+  - `apps/api/src/test/java/com/flownexus/integration/RealSmtpPasswordResetVerificationTest.java` (1 Mailpit live SMTP test)
+  - `apps/api/src/test/java/com/flownexus/integration/PostgresConcurrentTaskClaimTest.java` (1 PostgreSQL 16 concurrency test)
+- **Checks run:**
+  - `FLOW_NEXUS_RUN_SMTP_INTEGRATION=true FLOW_NEXUS_RUN_PG_CONCURRENCY=true mvn -B -o -f "apps\api\pom.xml" test` → `Tests run: 44, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`.
+  - `npm --prefix "e:\Nexora v.1\apps\web" run build` → `tsc && vite build: 50 modules transformed, 0 errors, built in 2.23s`.
+  - Verified live SMTP email delivery via `axllent/mailpit` (`localhost:1025`/`8025`), URL-encoded reset link, password reset, login with new password, single-use & expiry rejection (`401`), and zero raw token logging.
+  - Verified concurrent task claim on PostgreSQL 16 (`flownexus_test_pg`, Flyway V1–V11) using 2 concurrent threads/transactions (`200` vs `409` and 1 `CLAIMED` history record).
+
 
 
 

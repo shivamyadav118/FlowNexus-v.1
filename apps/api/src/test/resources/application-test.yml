@@ -15,6 +15,7 @@ flownexus:
   security:
     jwt-secret: test-only-jwt-secret-key-with-more-than-32-bytes-123456
     access-token-ttl-minutes: 30
+    ip-rate-limit-per-minute: 500
   platform:
     bootstrap:
       enabled: false

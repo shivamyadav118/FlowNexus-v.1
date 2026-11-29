@@ -29,7 +29,7 @@ public class DashboardController {
     @PreAuthorize("hasAuthority('SCOPE_TENANT') and hasAuthority('ROLE_TENANT_ORG_ADMIN')")
     public ResponseEntity<Map<String, Object>> orgAdminSummary(
             @AuthenticationPrincipal AuthenticatedPrincipal principal) {
-        return ResponseEntity.ok(service.getOrgAdminSummary(principal.tenantId()));
+        return ResponseEntity.ok(service.getOrgAdminSummary(principal.tenantId(), principal.actorId()));
     }
 
     @GetMapping("/api/dashboard/dept-manager")

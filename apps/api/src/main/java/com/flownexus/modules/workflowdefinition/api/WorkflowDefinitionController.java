@@ -158,6 +158,30 @@ public class WorkflowDefinitionController {
         return ResponseEntity.status(HttpStatus.CREATED).body(cond);
     }
 
+    // POST /api/workflows/{id}/versions/{versionId}/fields
+    @PostMapping("/{id}/versions/{versionId}/fields")
+    public ResponseEntity<WorkflowFormField> addFormField(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @RequestBody AddFormFieldRequest req) {
+        WorkflowFormField field = service.addFormField(
+                principal.tenantId(), versionId, req.phaseId(),
+                req.fieldKey(), req.fieldType(), req.label(),
+                req.helpText(), req.required(), req.validationJson(),
+                req.optionsJson(), req.defaultValue(), req.fieldOrder());
+        return ResponseEntity.status(HttpStatus.CREATED).body(field);
+    }
+
+    // GET /api/workflows/{id}/versions/{versionId}/fields
+    @GetMapping("/{id}/versions/{versionId}/fields")
+    public ResponseEntity<List<WorkflowFormField>> listFormFields(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId) {
+        return ResponseEntity.ok(service.listFormFields(principal.tenantId(), versionId));
+    }
+
     // ─── Request Records ─────────────────────────────────────────────────────
 
     public record CreateDraftRequest(String name, String description, UUID departmentId) {}
@@ -170,4 +194,8 @@ public class WorkflowDefinitionController {
                                    String configJson, UUID targetDepartmentId, String targetRoleCode) {}
 
     public record AddConditionRequest(UUID phaseId, String expression, UUID truePhaseId, UUID falsePhaseId) {}
+
+    public record AddFormFieldRequest(UUID phaseId, String fieldKey, FieldType fieldType, String label,
+                                      String helpText, boolean required, String validationJson,
+                                      String optionsJson, String defaultValue, int fieldOrder) {}
 }

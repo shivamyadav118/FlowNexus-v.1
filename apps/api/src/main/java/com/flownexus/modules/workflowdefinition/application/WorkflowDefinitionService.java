@@ -207,6 +207,22 @@ public class WorkflowDefinitionService {
         return conditionRepo.findAllByPhaseIdAndTenantId(phaseId, tenantId);
     }
 
+    public WorkflowFormField addFormField(UUID tenantId, UUID versionId, UUID phaseId,
+                                          String fieldKey, FieldType fieldType, String label,
+                                          String helpText, boolean required, String validationJson,
+                                          String optionsJson, String defaultValue, int fieldOrder) {
+        WorkflowVersion version = requireDraftVersion(tenantId, versionId);
+        WorkflowFormField field = new WorkflowFormField(
+                tenantId, version.getId(), phaseId, fieldKey, fieldType, label,
+                helpText, required, validationJson, optionsJson, defaultValue, fieldOrder);
+        return fieldRepo.save(field);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowFormField> listFormFields(UUID tenantId, UUID versionId) {
+        return fieldRepo.findAllByWorkflowVersionIdAndTenantIdOrderByFieldOrder(versionId, tenantId);
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // HELPER
     // ─────────────────────────────────────────────────────────────────────────

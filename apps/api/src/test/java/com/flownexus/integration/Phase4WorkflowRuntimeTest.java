@@ -274,6 +274,94 @@ class Phase4WorkflowRuntimeTest {
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
     }
 
+    @Test
+    void requiredFormFieldsAreValidatedOnSubmitAndQueueClaimEnforcesDeptAndRole() throws Exception {
+        // Create a workflow with a FORM phase + required NUMBER field + scoped APPROVAL phase
+        String defResp = mockMvc.perform(post("/api/workflows")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Validated Expense"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID defId = UUID.fromString(objectMapper.readTree(defResp).get("id").asText());
+
+        String verResp = mockMvc.perform(get("/api/workflows/" + defId + "/versions")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andReturn().getResponse().getContentAsString();
+        UUID verId = UUID.fromString(objectMapper.readTree(verResp).get(0).get("id").asText());
+
+        String formPhaseResp = mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/phases")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "phaseOrder", 1, "nodeType", "FORM", "name", "Request Form"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID formPhaseId = UUID.fromString(objectMapper.readTree(formPhaseResp).get("id").asText());
+
+        mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/fields")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "phaseId", formPhaseId.toString(),
+                                "fieldKey", "amount",
+                                "fieldType", "number",
+                                "label", "Amount",
+                                "required", true,
+                                "fieldOrder", 1))))
+                .andExpect(status().isCreated());
+
+        // Scoped approval phase requiring ROLE_TENANT_DEPT_MANAGER
+        mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/phases")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "phaseOrder", 2,
+                                "nodeType", "APPROVAL",
+                                "name", "Manager Gate",
+                                "targetRoleCode", RoleConstants.TENANT_DEPT_MANAGER))))
+                .andExpect(status().isCreated());
+        addPhase(defId, verId, 3, "END", "End");
+
+        mockMvc.perform(post("/api/workflows/" + defId + "/publish")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andExpect(status().isOk());
+
+        // Draft missing required field -> submit returns 400
+        String badDraftResp = mockMvc.perform(post("/api/instances")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "workflowDefinitionId", defId.toString(),
+                                "formDataJson", "{}"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(badDraftResp).get("id").asText());
+
+        mockMvc.perform(post("/api/instances/" + instanceId + "/submit")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andExpect(status().isBadRequest());
+
+        // Update draft with valid number -> submit succeeds
+        mockMvc.perform(put("/api/instances/" + instanceId + "/draft")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("formDataJson", "{\"amount\":425.50}"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/instances/" + instanceId + "/submit")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+
+        // Employee without ROLE_TENANT_DEPT_MANAGER cannot claim or approve the scoped task -> 403
+        UUID taskId = getOpenTaskId(instanceId);
+        mockMvc.perform(post("/api/queues/tasks/" + taskId + "/claim")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/instances/" + instanceId + "/tasks/" + taskId + "/approve")
+                        .header("Authorization", "Bearer " + employeeToken))
+                .andExpect(status().isForbidden());
+    }
+
     private void addPhase(UUID defId, UUID versionId, int order, String nodeType, String name) throws Exception {
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
                         .header("Authorization", "Bearer " + employeeToken)

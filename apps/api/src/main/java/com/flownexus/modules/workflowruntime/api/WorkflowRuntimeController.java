@@ -62,28 +62,32 @@ public class WorkflowRuntimeController {
     @GetMapping
     public ResponseEntity<List<WorkflowInstance>> list(
             @AuthenticationPrincipal AuthenticatedPrincipal principal) {
-        return ResponseEntity.ok(service.listInstances(principal.tenantId()));
+        return ResponseEntity.ok(service.listInstances(
+                principal.tenantId(), principal.actorId(), principal.roles()));
     }
 
     @GetMapping("/{id}")
     public ResponseEntity<WorkflowInstance> get(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id) {
-        return ResponseEntity.ok(service.getInstance(principal.tenantId(), id));
+        return ResponseEntity.ok(service.getInstance(
+                principal.tenantId(), id, principal.actorId(), principal.roles()));
     }
 
     @GetMapping("/{id}/tasks")
     public ResponseEntity<List<WorkflowTask>> listTasks(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id) {
-        return ResponseEntity.ok(service.listTasks(principal.tenantId(), id));
+        return ResponseEntity.ok(service.listTasks(
+                principal.tenantId(), id, principal.actorId(), principal.roles()));
     }
 
     @GetMapping("/{id}/history")
     public ResponseEntity<List<WorkflowInstanceHistory>> listHistory(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id) {
-        return ResponseEntity.ok(service.listHistory(principal.tenantId(), id));
+        return ResponseEntity.ok(service.listHistory(
+                principal.tenantId(), id, principal.actorId(), principal.roles()));
     }
 
     @PostMapping("/{id}/tasks/{taskId}/approve")
@@ -95,7 +99,7 @@ public class WorkflowRuntimeController {
         String comment = req != null ? req.comment() : null;
         return ResponseEntity.ok(service.approveTask(
                 principal.tenantId(), principal.organizationId(), id, taskId,
-                principal.actorId(), primaryRole(principal), comment));
+                principal.actorId(), principal.roles(), comment));
     }
 
     @PostMapping("/{id}/tasks/{taskId}/reject")
@@ -106,7 +110,7 @@ public class WorkflowRuntimeController {
             @RequestBody RejectRequest req) {
         return ResponseEntity.ok(service.rejectTask(
                 principal.tenantId(), principal.organizationId(), id, taskId,
-                principal.actorId(), primaryRole(principal),
+                principal.actorId(), principal.roles(),
                 req.reasonCode(), req.explanation()));
     }
 
@@ -118,7 +122,7 @@ public class WorkflowRuntimeController {
             @RequestBody SendBackRequest req) {
         return ResponseEntity.ok(service.sendBackTask(
                 principal.tenantId(), principal.organizationId(), id, taskId,
-                principal.actorId(), primaryRole(principal),
+                principal.actorId(), principal.roles(),
                 req.sentBackFieldsJson(), req.comment()));
     }
 

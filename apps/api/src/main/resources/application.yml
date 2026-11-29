@@ -11,9 +11,23 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
-    locations: classpath:db/migration
+    locations: classpath:db/migration,classpath:db/postgresql
+  mail:
+    host: ${FLOW_NEXUS_SMTP_HOST:localhost}
+    port: ${FLOW_NEXUS_SMTP_PORT:587}
+    username: ${FLOW_NEXUS_SMTP_USERNAME:}
+    password: ${FLOW_NEXUS_SMTP_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${FLOW_NEXUS_SMTP_AUTH:false}
+          starttls:
+            enable: ${FLOW_NEXUS_SMTP_STARTTLS:false}
 
 flownexus:
+  mail:
+    from: ${FLOW_NEXUS_MAIL_FROM:no-reply@flownexus.io}
+    reset-url-base: ${FLOW_NEXUS_MAIL_RESET_URL_BASE:http://localhost:5173/reset-password}
   security:
     jwt-secret: ${FLOW_NEXUS_JWT_SECRET:dev-only-change-this-32-byte-minimum-secret-key-0000}
     access-token-ttl-minutes: ${FLOW_NEXUS_ACCESS_TOKEN_TTL_MINUTES:30}

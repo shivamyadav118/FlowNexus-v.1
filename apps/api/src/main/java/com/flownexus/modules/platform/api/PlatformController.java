@@ -67,9 +67,9 @@ public class PlatformController {
 
     public record ReasonRequest(String reason) {}
 
-    public record OrganizationSummary(UUID id, UUID tenantId, String name, String status) {
+    public record OrganizationSummary(UUID id, UUID tenantId, String orgCode, String name, String status) {
         static OrganizationSummary from(Organization org) {
-            return new OrganizationSummary(org.getId(), org.getTenantId(), org.getName(), org.getStatus().name());
+            return new OrganizationSummary(org.getId(), org.getTenantId(), org.getOrgCode(), org.getName(), org.getStatus().name());
         }
     }
 }

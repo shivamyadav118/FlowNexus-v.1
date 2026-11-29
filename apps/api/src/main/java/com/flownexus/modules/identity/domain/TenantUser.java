@@ -7,12 +7,16 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
 @Table(name = "tenant_users")
 public class TenantUser {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final char[] CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
 
     @Id
     private UUID id;
@@ -22,6 +26,9 @@ public class TenantUser {
 
     @Column(name = "organization_id", nullable = false, updatable = false)
     private UUID organizationId;
+
+    @Column(name = "user_code", nullable = false, unique = true, updatable = false, length = 32)
+    private String userCode;
 
     @Column(name = "normalized_email", nullable = false)
     private String normalizedEmail;
@@ -64,15 +71,48 @@ public class TenantUser {
             TenantUserStatus status,
             Instant now
     ) {
+        this(id, tenantId, organizationId, generateUserCode(), normalizedEmail, passwordHash, displayName, status, now);
+    }
+
+    public TenantUser(
+            UUID id,
+            UUID tenantId,
+            UUID organizationId,
+            String userCode,
+            String normalizedEmail,
+            String passwordHash,
+            String displayName,
+            TenantUserStatus status,
+            Instant now
+    ) {
         this.id = id;
         this.tenantId = tenantId;
         this.organizationId = organizationId;
+        this.userCode = userCode;
         this.normalizedEmail = normalizedEmail;
         this.passwordHash = passwordHash;
         this.displayName = displayName;
         this.status = status;
         this.tokenVersion = 1L;
         this.createdAt = now;
+        this.updatedAt = now;
+    }
+
+    private static String generateUserCode() {
+        StringBuilder sb = new StringBuilder("USR-");
+        for (int i = 0; i < 10; i++) {
+            sb.append(CODE_ALPHABET[RANDOM.nextInt(CODE_ALPHABET.length)]);
+        }
+        return sb.toString();
+    }
+
+    public void regenerateUserCode() {
+        this.userCode = generateUserCode();
+    }
+
+    public void changePasswordHash(String passwordHash, Instant now) {
+        this.passwordHash = passwordHash;
+        this.tokenVersion += 1;
         this.updatedAt = now;
     }
 
@@ -105,6 +145,7 @@ public class TenantUser {
     public UUID getId() { return id; }
     public UUID getTenantId() { return tenantId; }
     public UUID getOrganizationId() { return organizationId; }
+    public String getUserCode() { return userCode; }
     public String getNormalizedEmail() { return normalizedEmail; }
     public String getPasswordHash() { return passwordHash; }
     public String getDisplayName() { return displayName; }

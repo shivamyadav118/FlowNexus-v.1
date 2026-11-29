@@ -54,6 +54,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     for (String role : principal.roles()) {
                         authorities.add(new SimpleGrantedAuthority(role));
                     }
+                    for (String permission : authService.resolvePermissions(principal)) {
+                        authorities.add(new SimpleGrantedAuthority(permission));
+                    }
                     var auth = new UsernamePasswordAuthenticationToken(principal, parsed.expiresAt(), authorities);
                     SecurityContextHolder.getContext().setAuthentication(auth);
                     MDC.put("actorId", principal.actorId().toString());

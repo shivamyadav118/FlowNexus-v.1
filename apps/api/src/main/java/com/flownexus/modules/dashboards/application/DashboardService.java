@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -64,12 +65,13 @@ public class DashboardService {
         );
     }
 
-    public Map<String, Object> getOrgAdminSummary(UUID tenantId) {
+    public Map<String, Object> getOrgAdminSummary(UUID tenantId, UUID adminId) {
         long activeEmployees = identityUserService.listByTenantId(tenantId).stream()
                 .filter(u -> u.getStatus() == TenantUserStatus.ACTIVE).count();
         long activeDepartments = orgStructureService.listDepartments(tenantId).stream()
                 .filter(d -> d.getStatus() == DepartmentStatus.ACTIVE).count();
-        List<WorkflowInstance> instances = runtimeService.listInstances(tenantId);
+        List<WorkflowInstance> instances = runtimeService.listInstances(tenantId, adminId,
+                Set.of(com.flownexus.sharedkernel.security.RoleConstants.TENANT_ORG_ADMIN));
         long executed = instances.stream().filter(i -> i.getStatus() != InstanceStatus.DRAFT).count();
         long pendingApprovals = instances.stream().filter(i -> i.getStatus() == InstanceStatus.IN_PROGRESS).count();
         long pausedCount = instances.stream().filter(WorkflowInstance::isPausedDuringSuspension).count();
@@ -98,8 +100,8 @@ public class DashboardService {
     }
 
     public Map<String, Object> getEmployeeSummary(UUID tenantId, UUID employeeId) {
-        List<WorkflowInstance> mine = runtimeService.listInstances(tenantId).stream()
-                .filter(i -> i.getRequesterId().equals(employeeId)).toList();
+        List<WorkflowInstance> mine = runtimeService.listInstances(tenantId, employeeId,
+                Set.of(com.flownexus.sharedkernel.security.RoleConstants.TENANT_EMPLOYEE));
         long drafts = mine.stream().filter(i -> i.getStatus() == InstanceStatus.DRAFT).count();
         long inProgress = mine.stream().filter(i -> i.getStatus() == InstanceStatus.IN_PROGRESS).count();
         long completed = mine.stream().filter(i -> i.getStatus() == InstanceStatus.COMPLETED).count();

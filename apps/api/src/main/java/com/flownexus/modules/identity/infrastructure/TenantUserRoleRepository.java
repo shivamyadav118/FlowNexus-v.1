@@ -8,4 +8,5 @@ import java.util.UUID;
 
 public interface TenantUserRoleRepository extends JpaRepository<TenantUserRole, UUID> {
     List<TenantUserRole> findByTenantIdAndUserId(UUID tenantId, UUID userId);
+    void deleteByTenantIdAndUserId(UUID tenantId, UUID userId);
 }

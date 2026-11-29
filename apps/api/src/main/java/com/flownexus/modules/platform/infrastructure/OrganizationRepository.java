@@ -8,4 +8,5 @@ import java.util.UUID;
 
 public interface OrganizationRepository extends JpaRepository<Organization, UUID> {
     Optional<Organization> findByTenantId(UUID tenantId);
+    Optional<Organization> findByOrgCode(String orgCode);
 }

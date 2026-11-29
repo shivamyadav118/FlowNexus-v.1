@@ -12,6 +12,9 @@ import com.flownexus.modules.workflowruntime.application.WorkflowRuntimeService;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
 import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
 import com.flownexus.sharedkernel.security.RoleConstants;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +26,9 @@ import java.util.UUID;
 
 @Service
 public class PlatformOrganizationService {
+
+    private static final Logger log = LoggerFactory.getLogger(PlatformOrganizationService.class);
+    private static final int MAX_CODE_GENERATION_ATTEMPTS = 3;
 
     private final OrganizationRepository organizationRepository;
     private final PlatformAccountRepository platformAccountRepository;
@@ -57,6 +63,25 @@ public class PlatformOrganizationService {
     }
 
     @Transactional(readOnly = true)
+    public Optional<Organization> findActiveOrganizationByCode(String orgCode) {
+        if (orgCode == null || orgCode.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = orgCode.trim().toUpperCase(Locale.ROOT);
+        return organizationRepository.findByOrgCode(normalized)
+                .filter(Organization::isActive);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<PlatformAccount> findActiveAccountById(UUID id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return platformAccountRepository.findById(id)
+                .filter(PlatformAccount::isActive);
+    }
+
+    @Transactional(readOnly = true)
     public Optional<PlatformAccount> findActiveAccountByEmail(String email) {
         if (email == null) {
             return Optional.empty();
@@ -83,7 +108,7 @@ public class PlatformOrganizationService {
         Instant now = Instant.now();
         UUID orgId = UUID.randomUUID();
         UUID tenantId = UUID.randomUUID();
-        Organization org = organizationRepository.save(
+        Organization org = persistWithOrgCodeRetry(
                 new Organization(orgId, tenantId, name.trim(), OrganizationStatus.ACTIVE, now)
         );
         auditService.recordPlatformEvent(
@@ -98,6 +123,24 @@ public class PlatformOrganizationService {
                 null
         );
         return org;
+    }
+
+    private Organization persistWithOrgCodeRetry(Organization org) {
+        for (int attempt = 0; attempt < MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
+            try {
+                return organizationRepository.saveAndFlush(org);
+            } catch (DataIntegrityViolationException ex) {
+                String msg = ex.getMessage();
+                boolean isCodeCollision = msg != null && msg.toLowerCase(Locale.ROOT).contains("uq_organizations_org_code");
+                if (isCodeCollision && attempt < MAX_CODE_GENERATION_ATTEMPTS - 1) {
+                    log.warn("org_code collision on attempt {}; regenerating", attempt + 1);
+                    org.regenerateOrgCode();
+                } else {
+                    throw ex;
+                }
+            }
+        }
+        throw new IllegalStateException("Failed to generate unique org_code after " + MAX_CODE_GENERATION_ATTEMPTS + " attempts");
     }
 
     @Transactional
