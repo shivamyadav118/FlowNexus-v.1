@@ -73,17 +73,21 @@ class Phase1SecurityAndTenantIsolationTest {
         organizationRepository.save(new Organization(orgAId, tenantAId, "Org A " + unique, OrganizationStatus.ACTIVE, now));
 
         UUID userAId = UUID.randomUUID();
-        tenantUserRepository.save(new TenantUser(
+        TenantUser userA = new TenantUser(
                 userAId, tenantAId, orgAId, "admin@orga.local", passwordEncoder.encode("TenantPass1!"),
                 "Org A Admin", TenantUserStatus.ACTIVE, now
-        ));
+        );
+        userA.markEmailVerified(now);
+        tenantUserRepository.save(userA);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantAId, userAId, RoleConstants.TENANT_ORG_ADMIN));
 
         UUID empAId = UUID.randomUUID();
-        tenantUserRepository.save(new TenantUser(
+        TenantUser empA = new TenantUser(
                 empAId, tenantAId, orgAId, "emp@orga.local", passwordEncoder.encode("TenantPass1!"),
                 "Org A Employee", TenantUserStatus.ACTIVE, now
-        ));
+        );
+        empA.markEmailVerified(now);
+        tenantUserRepository.save(empA);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantAId, empAId, RoleConstants.TENANT_EMPLOYEE));
 
         // Tenant B + User B
@@ -92,10 +96,12 @@ class Phase1SecurityAndTenantIsolationTest {
         organizationRepository.save(new Organization(orgBId, tenantBId, "Org B " + unique, OrganizationStatus.ACTIVE, now));
 
         userBId = UUID.randomUUID();
-        tenantUserRepository.save(new TenantUser(
+        TenantUser userB = new TenantUser(
                 userBId, tenantBId, orgBId, "admin@orgb.local", passwordEncoder.encode("TenantPass1!"),
                 "Org B Admin", TenantUserStatus.ACTIVE, now
-        ));
+        );
+        userB.markEmailVerified(now);
+        tenantUserRepository.save(userB);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantBId, userBId, RoleConstants.TENANT_ORG_ADMIN));
     }
 
@@ -195,18 +201,7 @@ class Phase1SecurityAndTenantIsolationTest {
     }
 
     private String loginTenant(UUID tenantId, String email, String password) throws Exception {
-        String body = objectMapper.writeValueAsString(java.util.Map.of(
-                "tenantId", tenantId.toString(),
-                "email", email,
-                "password", password
-        ));
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        JsonNode json = objectMapper.readTree(resp);
-        return json.get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tenantId, email, password);
     }
 
     private String loginPlatform(String email, String password) throws Exception {

@@ -1,7 +1,9 @@
 package com.flownexus.modules.identity.api;
 
 import com.flownexus.modules.identity.application.AuthService;
+import com.flownexus.modules.platform.application.PlatformOrganizationService;
 import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
+import com.flownexus.sharedkernel.security.PrincipalScope;
 import com.flownexus.sharedkernel.security.RoleConstants;
 import com.flownexus.sharedkernel.security.TenantContext;
 import jakarta.servlet.http.Cookie;
@@ -11,6 +13,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -20,9 +24,11 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
@@ -32,11 +38,25 @@ import java.util.UUID;
 public class AuthController {
 
     private static final String REFRESH_COOKIE_NAME = "fn_refresh";
+    private static final String PLATFORM_REFRESH_COOKIE_NAME = "fn_platform_refresh";
 
     private final AuthService authService;
+    private final PlatformOrganizationService platformOrganizationService;
+    private final Set<String> allowedFrontendOrigins;
 
-    public AuthController(AuthService authService) {
+    public AuthController(
+            AuthService authService,
+            PlatformOrganizationService platformOrganizationService,
+            @Value("${flownexus.frontend.allowed-origins:${flownexus.frontend.base-url:http://localhost:5173}}") String allowedOriginsCsv
+    ) {
         this.authService = authService;
+        this.platformOrganizationService = platformOrganizationService;
+        this.allowedFrontendOrigins = java.util.Arrays.stream(allowedOriginsCsv.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(AuthController::normalizeOrigin)
+                .map(String::toLowerCase)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     @PostMapping("/api/auth/identify-organization")
@@ -54,7 +74,7 @@ public class AuthController {
             HttpServletResponse servletRes
     ) {
         AuthService.LoginResult result = authService.loginTenant(
-                request.tenantId(), request.email(), request.password(), extractClientIp(servletReq)
+                request.tenantId(), request.userId(), request.password(), extractClientIp(servletReq)
         );
         writeRefreshCookie(servletReq, servletRes, result.refreshToken(), result.refreshExpiresAt());
         return result;
@@ -69,7 +89,8 @@ public class AuthController {
         AuthService.LoginResult result = authService.loginPlatform(
                 request.email(), request.password(), extractClientIp(servletReq)
         );
-        writeRefreshCookie(servletReq, servletRes, result.refreshToken(), result.refreshExpiresAt());
+        writeRefreshCookie(servletReq, servletRes, PLATFORM_REFRESH_COOKIE_NAME, "/api/platform/auth",
+                result.refreshToken(), result.refreshExpiresAt());
         return result;
     }
 
@@ -82,13 +103,34 @@ public class AuthController {
         String bodyToken = request == null ? null : request.refreshToken();
         String tokenToUse = (bodyToken != null && !bodyToken.isBlank())
                 ? bodyToken.trim()
-                : readCookieRefreshToken(servletReq);
+                : readCookieRefreshToken(servletReq, REFRESH_COOKIE_NAME);
 
         if (tokenToUse == null || tokenToUse.isBlank()) {
             throw new BadCredentialsException("Missing refresh token");
         }
-        AuthService.LoginResult result = authService.refresh(tokenToUse);
-        writeRefreshCookie(servletReq, servletRes, result.refreshToken(), result.refreshExpiresAt());
+        AuthService.LoginResult result = authService.refresh(tokenToUse, PrincipalScope.TENANT);
+        writeRefreshCookie(servletReq, servletRes, REFRESH_COOKIE_NAME, "/api/auth",
+                result.refreshToken(), result.refreshExpiresAt());
+        return result;
+    }
+
+    @PostMapping("/api/platform/auth/refresh")
+    public AuthService.LoginResult refreshPlatform(
+            @RequestBody(required = false) RefreshRequest request,
+            HttpServletRequest servletReq,
+            HttpServletResponse servletRes
+    ) {
+        String bodyToken = request == null ? null : request.refreshToken();
+        String tokenToUse = (bodyToken != null && !bodyToken.isBlank())
+                ? bodyToken.trim()
+                : readCookieRefreshToken(servletReq, PLATFORM_REFRESH_COOKIE_NAME);
+
+        if (tokenToUse == null || tokenToUse.isBlank()) {
+            throw new BadCredentialsException("Missing platform refresh token");
+        }
+        AuthService.LoginResult result = authService.refresh(tokenToUse, PrincipalScope.PLATFORM);
+        writeRefreshCookie(servletReq, servletRes, PLATFORM_REFRESH_COOKIE_NAME, "/api/platform/auth",
+                result.refreshToken(), result.refreshExpiresAt());
         return result;
     }
 
@@ -107,6 +149,26 @@ public class AuthController {
         authService.confirmPasswordReset(request.token(), request.newPassword());
     }
 
+    @GetMapping("/api/auth/activate-organization/validate")
+    public PlatformOrganizationService.ActivationTokenValidationResult validateOrganizationActivation(
+            @RequestParam String token,
+            HttpServletRequest servletReq
+    ) {
+        return platformOrganizationService.validateActivationToken(token, extractClientIp(servletReq));
+    }
+
+    @PostMapping("/api/auth/activate-organization")
+    public PlatformOrganizationService.CompletedOrganizationActivationResult completeOrganizationActivation(
+            @Valid @RequestBody CompleteOrganizationActivationRequest request,
+            HttpServletRequest servletReq
+    ) {
+        return platformOrganizationService.completeOrganizationActivation(
+                request.token(),
+                request.password(),
+                extractClientIp(servletReq)
+        );
+    }
+
     @PostMapping("/api/auth/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
@@ -114,7 +176,17 @@ public class AuthController {
         AuthenticatedPrincipal principal = TenantContext.requireTenantPrincipal();
         Instant expiresAt = (Instant) authentication.getCredentials();
         authService.revokeToken(principal, expiresAt, "USER_LOGOUT");
-        clearRefreshCookie(servletReq, servletRes);
+        clearRefreshCookie(servletReq, servletRes, REFRESH_COOKIE_NAME, "/api/auth");
+    }
+
+    @PostMapping("/api/auth/logout-all")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
+    public void logoutAllTenant(Authentication authentication, HttpServletRequest servletReq, HttpServletResponse servletRes) {
+        AuthenticatedPrincipal principal = TenantContext.requireTenantPrincipal();
+        Instant expiresAt = (Instant) authentication.getCredentials();
+        authService.logoutAll(principal, expiresAt, "USER_LOGOUT_ALL");
+        clearRefreshCookie(servletReq, servletRes, REFRESH_COOKIE_NAME, "/api/auth");
     }
 
     @PostMapping("/api/platform/auth/logout")
@@ -124,7 +196,17 @@ public class AuthController {
         AuthenticatedPrincipal principal = TenantContext.requirePlatformPrincipal();
         Instant expiresAt = (Instant) authentication.getCredentials();
         authService.revokeToken(principal, expiresAt, "USER_LOGOUT");
-        clearRefreshCookie(servletReq, servletRes);
+        clearRefreshCookie(servletReq, servletRes, PLATFORM_REFRESH_COOKIE_NAME, "/api/platform/auth");
+    }
+
+    @PostMapping("/api/platform/auth/logout-all")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_PLATFORM + "')")
+    public void logoutAllPlatform(Authentication authentication, HttpServletRequest servletReq, HttpServletResponse servletRes) {
+        AuthenticatedPrincipal principal = TenantContext.requirePlatformPrincipal();
+        Instant expiresAt = (Instant) authentication.getCredentials();
+        authService.logoutAll(principal, expiresAt, "USER_LOGOUT_ALL");
+        clearRefreshCookie(servletReq, servletRes, PLATFORM_REFRESH_COOKIE_NAME, "/api/platform/auth");
     }
 
     @GetMapping("/api/tenant/me")
@@ -141,7 +223,7 @@ public class AuthController {
         );
     }
 
-    private String readCookieRefreshToken(HttpServletRequest req) {
+    private String readCookieRefreshToken(HttpServletRequest req, String cookieName) {
         if (req.getCookies() == null) {
             return null;
         }
@@ -149,51 +231,76 @@ public class AuthController {
         if (clientHeader == null || clientHeader.isBlank()) {
             throw new BadCredentialsException("CSRF protection header required for cookie refresh");
         }
+        validateOriginIfPresent(req);
         for (Cookie cookie : req.getCookies()) {
-            if (REFRESH_COOKIE_NAME.equals(cookie.getName())) {
+            if (cookieName.equals(cookie.getName())) {
                 return cookie.getValue();
             }
         }
         return null;
     }
 
+    private void validateOriginIfPresent(HttpServletRequest req) {
+        String origin = req.getHeader("Origin");
+        if (origin != null && !origin.isBlank()) {
+            if (!allowedFrontendOrigins.contains(normalizeOrigin(origin).toLowerCase())) {
+                throw new BadCredentialsException("Untrusted request Origin");
+            }
+            return;
+        }
+        String referer = req.getHeader("Referer");
+        if (referer != null && !referer.isBlank() && !allowedFrontendOrigins.contains(normalizeOrigin(referer).toLowerCase())) {
+            throw new BadCredentialsException("Untrusted request Referer");
+        }
+    }
+
+    private static String normalizeOrigin(String raw) {
+        try {
+            URI uri = URI.create(raw.trim());
+            int port = uri.getPort();
+            return uri.getScheme() + "://" + uri.getHost() + (port > 0 ? ":" + port : "");
+        } catch (IllegalArgumentException e) {
+            return raw.trim();
+        }
+    }
+
     private void writeRefreshCookie(HttpServletRequest req, HttpServletResponse res, String refreshToken, Instant expiresAt) {
+        writeRefreshCookie(req, res, REFRESH_COOKIE_NAME, "/api/auth", refreshToken, expiresAt);
+    }
+
+    private void writeRefreshCookie(HttpServletRequest req, HttpServletResponse res, String cookieName, String path, String refreshToken, Instant expiresAt) {
         if (refreshToken == null || expiresAt == null) {
             return;
         }
         long maxAge = Math.max(0L, Duration.between(Instant.now(), expiresAt).getSeconds());
-        ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE_NAME, refreshToken)
+        ResponseCookie cookie = ResponseCookie.from(cookieName, refreshToken)
                 .httpOnly(true)
                 .secure(req.isSecure())
                 .sameSite("Strict")
-                .path("/api/auth")
+                .path(path)
                 .maxAge(maxAge)
                 .build();
         res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
-    private void clearRefreshCookie(HttpServletRequest req, HttpServletResponse res) {
-        ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE_NAME, "")
+    private void clearRefreshCookie(HttpServletRequest req, HttpServletResponse res, String cookieName, String path) {
+        ResponseCookie cookie = ResponseCookie.from(cookieName, "")
                 .httpOnly(true)
                 .secure(req.isSecure())
                 .sameSite("Strict")
-                .path("/api/auth")
+                .path(path)
                 .maxAge(0)
                 .build();
         res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
     private static String extractClientIp(HttpServletRequest req) {
-        String forwarded = req.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
         return req.getRemoteAddr();
     }
 
     public record IdentifyOrgRequest(@NotBlank String orgCode) {}
 
-    public record TenantLoginRequest(@NotNull UUID tenantId, @NotBlank @Email String email, @NotBlank String password) {}
+    public record TenantLoginRequest(@NotNull UUID tenantId, @NotBlank String userId, @NotBlank String password) {}
 
     public record PlatformLoginRequest(@NotBlank @Email String email, @NotBlank String password) {}
 
@@ -202,6 +309,11 @@ public class AuthController {
     public record ForgotPasswordRequest(@NotBlank String orgCode, @NotBlank @Email String email) {}
 
     public record ResetPasswordRequest(@NotBlank String token, @NotBlank String newPassword) {}
+
+    public record CompleteOrganizationActivationRequest(
+            @NotBlank String token,
+            @NotBlank @Size(min = 8, max = 128) String password
+    ) {}
 
     public record MessageResponse(String message) {}
 

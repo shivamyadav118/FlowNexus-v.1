@@ -49,6 +49,7 @@ class Phase4VisibilityAndAuthorizationTest {
     @Autowired DepartmentRepository departmentRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
@@ -97,9 +98,11 @@ class Phase4VisibilityAndAuthorizationTest {
         organizationRepository.save(new Organization(otherOrgId, otherTenantId, "OtherVisOrg-" + uniq, OrganizationStatus.ACTIVE, now));
         UUID otherAdminId = UUID.randomUUID();
         String otherEmail = "other-admin-" + uniq + "@org.local";
-        tenantUserRepository.save(new TenantUser(otherAdminId, otherTenantId, otherOrgId, otherEmail,
-                passwordEncoder.encode("Pass123!"), "Other Admin", TenantUserStatus.ACTIVE, now));
-        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), otherTenantId, otherAdminId, RoleConstants.TENANT_ORG_ADMIN));
+        TenantUser otherAdmin = new TenantUser(otherAdminId, otherTenantId, otherOrgId, otherEmail,
+                passwordEncoder.encode("Pass123!"), "Other Admin", TenantUserStatus.ACTIVE, now);
+        otherAdmin.markEmailVerified(now);
+        tenantUserRepository.save(otherAdmin);
+        identityUserService.assignRole(otherTenantId, otherAdminId, RoleConstants.TENANT_ORG_ADMIN);
         otherTenantAdminToken = login(otherTenantId, otherEmail);
     }
 
@@ -179,20 +182,16 @@ class Phase4VisibilityAndAuthorizationTest {
         UUID id = UUID.randomUUID();
         TenantUser user = new TenantUser(id, tenantId, orgId, email,
                 passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
         if (primaryDeptId != null) {
             user.setPrimaryMembership(primaryDeptId, null, now);
         }
         tenantUserRepository.save(user);
-        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, id, role));
+        identityUserService.assignRole(tenantId, id, role, primaryDeptId, null);
     }
 
     private String login(UUID tId, String email) throws Exception {
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tId.toString(), "email", email, "password", "Pass123!"))))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(resp).get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tId, email, "Pass123!");
     }
 
     private UUID createAndPublishWorkflow(String name, UUID targetDeptId) throws Exception {

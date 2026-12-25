@@ -45,6 +45,7 @@ class Phase6SlaNotificationsAttachmentsTest {
     @Autowired OrganizationRepository organizationRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
@@ -232,18 +233,15 @@ class Phase6SlaNotificationsAttachmentsTest {
 
     private void createUser(String email, String role, Instant now) {
         UUID id = UUID.randomUUID();
-        tenantUserRepository.save(new TenantUser(id, tenantId, orgId, email,
-                passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now));
-        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, id, role));
+        TenantUser user = new TenantUser(id, tenantId, orgId, email,
+                passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
+        tenantUserRepository.save(user);
+        identityUserService.assignRole(tenantId, id, role);
     }
 
     private String login(String email) throws Exception {
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tenantId.toString(), "email", email, "password", "Pass123!"))))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(resp).get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tenantId, email, "Pass123!");
     }
 
     private void addPhase(UUID defId, UUID versionId, int order, String nodeType, String name) throws Exception {

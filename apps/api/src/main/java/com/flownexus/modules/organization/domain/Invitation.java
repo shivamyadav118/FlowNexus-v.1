@@ -38,6 +38,9 @@ public class Invitation {
     @Column(name = "role_code", nullable = false)
     private String roleCode;
 
+    @Column(name = "designation_id")
+    private UUID designationId;
+
     @Column(name = "token_hash", nullable = false, unique = true)
     private String tokenHash;
 
@@ -66,6 +69,13 @@ public class Invitation {
     public Invitation(UUID id, UUID tenantId, UUID organizationId, String normalizedEmail,
                       String displayName, UUID departmentId, UUID teamId, String roleCode,
                       String tokenHash, Instant expiresAt, UUID invitedBy, Instant now) {
+        this(id, tenantId, organizationId, normalizedEmail, displayName, departmentId, teamId,
+                roleCode, null, tokenHash, expiresAt, invitedBy, now);
+    }
+
+    public Invitation(UUID id, UUID tenantId, UUID organizationId, String normalizedEmail,
+                      String displayName, UUID departmentId, UUID teamId, String roleCode,
+                      UUID designationId, String tokenHash, Instant expiresAt, UUID invitedBy, Instant now) {
         this.id = id;
         this.tenantId = tenantId;
         this.organizationId = organizationId;
@@ -74,6 +84,7 @@ public class Invitation {
         this.departmentId = departmentId;
         this.teamId = teamId;
         this.roleCode = roleCode;
+        this.designationId = designationId;
         this.tokenHash = tokenHash;
         this.status = InvitationStatus.PENDING;
         this.expiresAt = expiresAt;
@@ -113,6 +124,7 @@ public class Invitation {
     public UUID getDepartmentId() { return departmentId; }
     public UUID getTeamId() { return teamId; }
     public String getRoleCode() { return roleCode; }
+    public UUID getDesignationId() { return designationId; }
     public String getTokenHash() { return tokenHash; }
     public InvitationStatus getStatus() { return status; }
     public Instant getExpiresAt() { return expiresAt; }

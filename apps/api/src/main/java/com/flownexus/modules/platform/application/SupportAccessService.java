@@ -142,4 +142,9 @@ public class SupportAccessService {
     public List<SupportAccessSession> listActiveSessions() {
         return sessionRepo.findAllByStatus(SupportAccessStatus.ACTIVE);
     }
+
+    @Transactional(readOnly = true)
+    public List<SupportAccessSession> listAllSessions() {
+        return sessionRepo.findAllByOrderByCreatedAtDesc();
+    }
 }

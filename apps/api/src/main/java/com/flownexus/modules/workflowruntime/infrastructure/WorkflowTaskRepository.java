@@ -20,6 +20,8 @@ public interface WorkflowTaskRepository extends JpaRepository<WorkflowTask, UUID
 
     List<WorkflowTask> findAllByInstanceIdAndTenantId(UUID instanceId, UUID tenantId);
 
+    List<WorkflowTask> findAllByTenantId(UUID tenantId);
+
     List<WorkflowTask> findAllByTenantIdAndStatus(UUID tenantId, TaskStatus status);
 
     List<WorkflowTask> findAllByTenantIdAndStatusAndTargetDepartmentId(

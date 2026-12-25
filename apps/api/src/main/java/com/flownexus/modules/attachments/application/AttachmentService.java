@@ -39,7 +39,7 @@ public class AttachmentService {
     public AttachmentService(AttachmentRepository attachmentRepo,
                              WorkflowRuntimeService runtimeService,
                              IdentityUserService identityUserService,
-                             @Value("${flownexus.jwt.secret:default-dev-secret-change-me-32bytes-minimum}") String secret) {
+                             @Value("${flownexus.security.jwt-secret:dev-only-change-this-32-byte-minimum-secret-key-0000}") String secret) {
         this.attachmentRepo = attachmentRepo;
         this.runtimeService = runtimeService;
         this.identityUserService = identityUserService;
@@ -128,14 +128,13 @@ public class AttachmentService {
             return attachment;
         }
 
-        // Participating department / task assignee check
+        // Participating department (via active TenantUserRoleScope) / task assignee check
         List<WorkflowTask> tasks = runtimeService.listTasks(tenantId, instance.getId());
-        TenantUser actor = identityUserService.findByIdAndTenantId(actorId, tenantId).orElse(null);
-        UUID actorDeptId = actor != null ? actor.getPrimaryDepartmentId() : null;
+        List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
 
         boolean authorizedParticipant = tasks.stream().anyMatch(t ->
                 actorId.equals(t.getAssigneeId()) ||
-                        (actorDeptId != null && actorDeptId.equals(t.getTargetDepartmentId())));
+                        (t.getTargetDepartmentId() != null && authorizedDepts.contains(t.getTargetDepartmentId())));
         if (!authorizedParticipant) {
             throw new AccessDeniedException("Not authorized to access this attachment.");
         }

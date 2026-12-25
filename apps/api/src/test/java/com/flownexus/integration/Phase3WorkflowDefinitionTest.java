@@ -71,13 +71,15 @@ class Phase3WorkflowDefinitionTest {
 
         employeeId = UUID.randomUUID();
         String empEmail = "emp-" + uniq + "@orga.local";
-        tenantUserRepository.save(new TenantUser(employeeId, tenantId, orgId, empEmail,
-                passwordEncoder.encode("EmpPass1!"), "Test Employee", TenantUserStatus.ACTIVE, now));
+        TenantUser empA = new TenantUser(employeeId, tenantId, orgId, empEmail,
+                passwordEncoder.encode("EmpPass1!"), "Test Employee", TenantUserStatus.ACTIVE, now);
+        empA.markEmailVerified(now);
+        tenantUserRepository.save(empA);
         // Employee role (not manager) — any TENANT user can create a draft per HLD §6.2
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, employeeId, RoleConstants.TENANT_EMPLOYEE));
 
         String loginA = objectMapper.writeValueAsString(
-                Map.of("tenantId", tenantId.toString(), "email", empEmail, "password", "EmpPass1!"));
+                Map.of("tenantId", tenantId.toString(), "userId", empA.getUserCode(), "password", "EmpPass1!"));
         String respA = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON).content(loginA))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
@@ -90,12 +92,14 @@ class Phase3WorkflowDefinitionTest {
 
         UUID otherEmpId = UUID.randomUUID();
         String otherEmail = "emp-" + uniq + "@orgb.local";
-        tenantUserRepository.save(new TenantUser(otherEmpId, otherTenantId, otherOrgId, otherEmail,
-                passwordEncoder.encode("EmpPass1!"), "Other Employee", TenantUserStatus.ACTIVE, now));
+        TenantUser empB = new TenantUser(otherEmpId, otherTenantId, otherOrgId, otherEmail,
+                passwordEncoder.encode("EmpPass1!"), "Other Employee", TenantUserStatus.ACTIVE, now);
+        empB.markEmailVerified(now);
+        tenantUserRepository.save(empB);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), otherTenantId, otherEmpId, RoleConstants.TENANT_EMPLOYEE));
 
         String loginB = objectMapper.writeValueAsString(
-                Map.of("tenantId", otherTenantId.toString(), "email", otherEmail, "password", "EmpPass1!"));
+                Map.of("tenantId", otherTenantId.toString(), "userId", empB.getUserCode(), "password", "EmpPass1!"));
         String respB = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON).content(loginB))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();

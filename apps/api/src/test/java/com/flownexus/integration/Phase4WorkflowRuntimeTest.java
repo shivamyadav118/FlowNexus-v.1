@@ -62,14 +62,16 @@ class Phase4WorkflowRuntimeTest {
 
         UUID empId = UUID.randomUUID();
         String email = "req-" + uniq + "@org.local";
-        tenantUserRepository.save(new TenantUser(empId, tenantId, orgId, email,
-                passwordEncoder.encode("Pass123!"), "Requester", TenantUserStatus.ACTIVE, now));
+        TenantUser emp = new TenantUser(empId, tenantId, orgId, email,
+                passwordEncoder.encode("Pass123!"), "Requester", TenantUserStatus.ACTIVE, now);
+        emp.markEmailVerified(now);
+        tenantUserRepository.save(emp);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, empId, RoleConstants.TENANT_EMPLOYEE));
 
         String loginResp = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tenantId.toString(), "email", email, "password", "Pass123!"))))
+                                "tenantId", tenantId.toString(), "userId", emp.getUserCode(), "password", "Pass123!"))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         employeeToken = objectMapper.readTree(loginResp).get("accessToken").asText();
 
@@ -79,13 +81,15 @@ class Phase4WorkflowRuntimeTest {
         organizationRepository.save(new Organization(otherOrg, otherTenant, "OtherOrg-" + uniq, OrganizationStatus.ACTIVE, now));
         UUID otherUser = UUID.randomUUID();
         String otherEmail = "other-" + uniq + "@org.local";
-        tenantUserRepository.save(new TenantUser(otherUser, otherTenant, otherOrg, otherEmail,
-                passwordEncoder.encode("Pass123!"), "Other User", TenantUserStatus.ACTIVE, now));
+        TenantUser other = new TenantUser(otherUser, otherTenant, otherOrg, otherEmail,
+                passwordEncoder.encode("Pass123!"), "Other User", TenantUserStatus.ACTIVE, now);
+        other.markEmailVerified(now);
+        tenantUserRepository.save(other);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), otherTenant, otherUser, RoleConstants.TENANT_EMPLOYEE));
         String otherLogin = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", otherTenant.toString(), "email", otherEmail, "password", "Pass123!"))))
+                                "tenantId", otherTenant.toString(), "userId", other.getUserCode(), "password", "Pass123!"))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         otherTenantToken = objectMapper.readTree(otherLogin).get("accessToken").asText();
 

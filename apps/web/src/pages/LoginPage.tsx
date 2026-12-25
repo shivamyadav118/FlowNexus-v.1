@@ -12,12 +12,13 @@ import { useAuth } from '../context/AuthContext';
 type OrgLoginView = 'IDENTIFY_ORG' | 'CREDENTIALS' | 'FORGOT_PASSWORD' | 'RESET_PASSWORD';
 
 export function LoginPage() {
-  const { isAuthenticated, homeRoute, loginTenant } = useAuth();
+  const { session, isAuthenticated, homeRoute, loginTenant } = useAuth();
   const navigate = useNavigate();
 
   const [view, setView] = useState<OrgLoginView>('IDENTIFY_ORG');
   const [orgCode, setOrgCode] = useState('');
   const [identifiedOrg, setIdentifiedOrg] = useState<IdentifyOrganizationResponse | null>(null);
+  const [userId, setUserId] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [resetToken, setResetToken] = useState('');
@@ -26,7 +27,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (isAuthenticated) {
+  if (isAuthenticated && session?.scope === 'TENANT') {
     return <Navigate to={homeRoute} replace />;
   }
 
@@ -56,10 +57,15 @@ export function LoginPage() {
     setNotice(null);
     setSubmitting(true);
     try {
-      const targetRoute = await loginTenant(identifiedOrg.tenantId, email, password);
+      const targetRoute = await loginTenant(identifiedOrg.tenantId, userId, password);
       navigate(targetRoute, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : 'Unable to sign in.');
+      if (err instanceof ApiError && err.status === 403) {
+        setError(err.message);
+        setNotice('Need a new verification link? Visit /verify-email with your Organization Code and Work Email.');
+      } else {
+        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Unable to sign in.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -158,14 +164,14 @@ export function LoginPage() {
             </div>
 
             <label className="form-field">
-              <span>Work Email</span>
+              <span>User ID</span>
               <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@company.com"
+                type="text"
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+                placeholder="USR-XXXXXXXXXX"
                 required
-                autoComplete="email"
+                autoComplete="username"
               />
             </label>
 

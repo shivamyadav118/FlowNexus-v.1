@@ -11,8 +11,10 @@ import com.flownexus.modules.organization.domain.Department;
 import com.flownexus.modules.organization.domain.Team;
 import com.flownexus.modules.platform.application.PlatformOrganizationService;
 import com.flownexus.modules.platform.domain.Organization;
+import com.flownexus.modules.platform.domain.OrganizationStatus;
 import com.flownexus.modules.platform.domain.PlatformAccount;
 import com.flownexus.modules.platform.domain.PlatformRoleAssignment;
+import com.flownexus.modules.platform.infrastructure.OrganizationRepository;
 import com.flownexus.modules.platform.infrastructure.PlatformAccountRepository;
 import com.flownexus.modules.platform.infrastructure.PlatformRoleAssignmentRepository;
 import com.flownexus.modules.workflowruntime.infrastructure.TaskReassignmentHistoryRepository;
@@ -51,6 +53,7 @@ class Phase10AuthRbacLifecycleTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private PlatformOrganizationService platformOrganizationService;
+    @Autowired private OrganizationRepository organizationRepository;
     @Autowired private PlatformAccountRepository platformAccountRepository;
     @Autowired private PlatformRoleAssignmentRepository platformRoleAssignmentRepository;
     @Autowired private IdentityUserService identityUserService;
@@ -87,7 +90,9 @@ class Phase10AuthRbacLifecycleTest {
                 "super." + suffix + "@flownexus.io", Set.of(RoleConstants.PLATFORM_SUPER_ADMIN), 1L, "jti"
         );
 
-        org = platformOrganizationService.createOrganization("Acme " + suffix, platformAdmin);
+        org = organizationRepository.save(new Organization(
+                UUID.randomUUID(), UUID.randomUUID(), "Acme " + suffix, OrganizationStatus.ACTIVE, Instant.now()
+        ));
 
         UUID orgAdminId = UUID.randomUUID();
         orgAdmin = identityUserService.createUser(
@@ -95,6 +100,8 @@ class Phase10AuthRbacLifecycleTest {
                 "admin." + suffix + "@acme.io", passwordEncoder.encode("AdminPass123!"),
                 "Org Admin", TenantUserStatus.ACTIVE, Instant.now()
         );
+        orgAdmin.markEmailVerified(Instant.now());
+        orgAdmin = identityUserService.save(orgAdmin);
         identityUserService.assignRole(org.getTenantId(), orgAdminId, RoleConstants.TENANT_ORG_ADMIN);
 
         AuthenticatedPrincipal orgAdminPrincipal = new AuthenticatedPrincipal(
@@ -111,6 +118,7 @@ class Phase10AuthRbacLifecycleTest {
                 "mgr." + suffix + "@acme.io", passwordEncoder.encode("MgrPass123!"),
                 "Dept Manager", TenantUserStatus.ACTIVE, Instant.now()
         );
+        deptManager.markEmailVerified(Instant.now());
         deptManager.setPrimaryMembership(dept1.getId(), team1.getId(), Instant.now());
         deptManager = identityUserService.save(deptManager);
         identityUserService.assignRole(org.getTenantId(), mgrId, RoleConstants.TENANT_DEPT_MANAGER, dept1.getId(), orgAdminId);
@@ -121,6 +129,7 @@ class Phase10AuthRbacLifecycleTest {
                 "emp." + suffix + "@acme.io", passwordEncoder.encode("EmpPass123!"),
                 "Employee", TenantUserStatus.ACTIVE, Instant.now()
         );
+        employee.markEmailVerified(Instant.now());
         employee.setPrimaryMembership(dept1.getId(), team1.getId(), Instant.now());
         employee = identityUserService.save(employee);
         identityUserService.assignRole(org.getTenantId(), empId, RoleConstants.TENANT_EMPLOYEE, dept1.getId(), orgAdminId);
@@ -160,37 +169,39 @@ class Phase10AuthRbacLifecycleTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "tenantId", org.getTenantId(),
-                                "email", orgAdmin.getNormalizedEmail(),
+                                "userId", orgAdmin.getUserCode(),
                                 "password", "AdminPass123!"
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
                 .andReturn();
 
-        JsonNode loginJson = objectMapper.readTree(loginRes.getResponse().getContentAsString());
-        String refresh1 = loginJson.get("refreshToken").asText();
+        jakarta.servlet.http.Cookie refreshCookie1 = loginRes.getResponse().getCookie("fn_refresh");
+        assertThat(refreshCookie1).isNotNull();
+        String refresh1 = refreshCookie1.getValue();
 
         MvcResult refreshRes = mockMvc.perform(post("/api/auth/refresh")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("refreshToken", refresh1))))
+                        .header("X-FlowNexus-Client", "web")
+                        .cookie(refreshCookie1))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
                 .andReturn();
 
-        String refresh2 = objectMapper.readTree(refreshRes.getResponse().getContentAsString())
-                .get("refreshToken").asText();
+        jakarta.servlet.http.Cookie refreshCookie2 = refreshRes.getResponse().getCookie("fn_refresh");
+        assertThat(refreshCookie2).isNotNull();
+        String refresh2 = refreshCookie2.getValue();
         assertThat(refresh2).isNotEqualTo(refresh1);
 
         // Reuse old refresh1 -> triggers family revocation
         mockMvc.perform(post("/api/auth/refresh")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("refreshToken", refresh1))))
+                        .header("X-FlowNexus-Client", "web")
+                        .cookie(refreshCookie1))
                 .andExpect(status().isUnauthorized());
 
         // Subsequent use of refresh2 must now fail because the family was revoked
         mockMvc.perform(post("/api/auth/refresh")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("refreshToken", refresh2))))
+                        .header("X-FlowNexus-Client", "web")
+                        .cookie(refreshCookie2))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -198,7 +209,7 @@ class Phase10AuthRbacLifecycleTest {
     void passwordResetUpdatesPasswordInvalidatesOldTokensAndAllowsNewLogin() throws Exception {
         String loginBody = objectMapper.writeValueAsString(Map.of(
                 "tenantId", org.getTenantId(),
-                "email", employee.getNormalizedEmail(),
+                "userId", employee.getUserCode(),
                 "password", "EmpPass123!"
         ));
         MvcResult loginRes = mockMvc.perform(post("/api/auth/login")
@@ -238,7 +249,7 @@ class Phase10AuthRbacLifecycleTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "tenantId", org.getTenantId(),
-                                "email", employee.getNormalizedEmail(),
+                                "userId", employee.getUserCode(),
                                 "password", "NewEmpPass456!"
                         ))))
                 .andExpect(status().isOk());
@@ -246,8 +257,8 @@ class Phase10AuthRbacLifecycleTest {
 
     @Test
     void customRbacRoleCreationAndReactivationReviewAndResendAndTaskReassignmentHistory() throws Exception {
-        String adminToken = loginAndGetAccessToken(org.getTenantId(), orgAdmin.getNormalizedEmail(), "AdminPass123!");
-        String mgrToken = loginAndGetAccessToken(org.getTenantId(), deptManager.getNormalizedEmail(), "MgrPass123!");
+        String adminToken = loginAndGetAccessToken(org.getTenantId(), orgAdmin.getUserCode(), "AdminPass123!");
+        String mgrToken = loginAndGetAccessToken(org.getTenantId(), deptManager.getUserCode(), "MgrPass123!");
 
         // /api/tenant/me includes resolved permissions
         mockMvc.perform(get("/api/tenant/me")
@@ -268,6 +279,17 @@ class Phase10AuthRbacLifecycleTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.code").value("CUSTOM_AUDITOR"))
                 .andExpect(jsonPath("$.isSystem").value(false));
+
+        // Approve core configuration after custom role creation so invitations are enabled
+        orgStructureService.updateCoreConfiguration(org.getTenantId(), org.getId(), true, true, true, true, true,
+                new AuthenticatedPrincipal(orgAdmin.getId(), PrincipalScope.TENANT, org.getTenantId(), org.getId(),
+                        orgAdmin.getNormalizedEmail(), Set.of(RoleConstants.TENANT_ORG_ADMIN), 1L, "jti-core"));
+        orgStructureService.submitCoreConfiguration(org.getTenantId(), org.getId(),
+                new AuthenticatedPrincipal(orgAdmin.getId(), PrincipalScope.TENANT, org.getTenantId(), org.getId(),
+                        orgAdmin.getNormalizedEmail(), Set.of(RoleConstants.TENANT_ORG_ADMIN), 1L, "jti-core"));
+        orgStructureService.approveCoreConfiguration(org.getTenantId(), org.getId(),
+                new AuthenticatedPrincipal(orgAdmin.getId(), PrincipalScope.TENANT, org.getTenantId(), org.getId(),
+                        orgAdmin.getNormalizedEmail(), Set.of(RoleConstants.TENANT_ORG_ADMIN), 1L, "jti-core"));
 
         // Invite + resend in dept1 by deptManager succeeds, dept2 by deptManager fails
         MvcResult inviteRes = mockMvc.perform(post("/api/departments/" + dept1.getId() + "/invitations")
@@ -419,8 +441,8 @@ class Phase10AuthRbacLifecycleTest {
 
     @Test
     void negativeAuthorizationChecksBlockPrivilegeEscalationAndCrossTenantAssignment() throws Exception {
-        String adminToken = loginAndGetAccessToken(org.getTenantId(), orgAdmin.getNormalizedEmail(), "AdminPass123!");
-        String mgrToken = loginAndGetAccessToken(org.getTenantId(), deptManager.getNormalizedEmail(), "MgrPass123!");
+        String adminToken = loginAndGetAccessToken(org.getTenantId(), orgAdmin.getUserCode(), "AdminPass123!");
+        String mgrToken = loginAndGetAccessToken(org.getTenantId(), deptManager.getUserCode(), "MgrPass123!");
 
         // 1. Dept Manager inviting outside their department -> 403
         mockMvc.perform(post("/api/departments/" + dept2.getId() + "/invitations")
@@ -464,7 +486,7 @@ class Phase10AuthRbacLifecycleTest {
                         .content(objectMapper.writeValueAsString(Map.of("roleCode", "ROLE_DELEGATE"))))
                 .andExpect(status().isCreated());
 
-        String empToken = loginAndGetAccessToken(org.getTenantId(), employee.getNormalizedEmail(), "EmpPass123!");
+        String empToken = loginAndGetAccessToken(org.getTenantId(), employee.getUserCode(), "EmpPass123!");
         mockMvc.perform(post("/api/rbac/users/" + employee.getId() + "/roles")
                         .header("Authorization", "Bearer " + empToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -472,7 +494,9 @@ class Phase10AuthRbacLifecycleTest {
                 .andExpect(status().isForbidden());
 
         // 4. Cross-tenant role assignment -> rejected (404)
-        Organization otherOrg = platformOrganizationService.createOrganization("Other " + UUID.randomUUID(), platformAdmin);
+        Organization otherOrg = organizationRepository.save(new Organization(
+                UUID.randomUUID(), UUID.randomUUID(), "Other " + UUID.randomUUID(), OrganizationStatus.ACTIVE, Instant.now()
+        ));
         TenantUser otherUser = identityUserService.createUser(
                 UUID.randomUUID(), otherOrg.getTenantId(), otherOrg.getId(),
                 "other." + UUID.randomUUID() + "@other.io", passwordEncoder.encode("OtherPass123!"),
@@ -486,12 +510,12 @@ class Phase10AuthRbacLifecycleTest {
                 .andExpect(status().isNotFound());
     }
 
-    private String loginAndGetAccessToken(UUID tenantId, String email, String password) throws Exception {
+    private String loginAndGetAccessToken(UUID tenantId, String userId, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "tenantId", tenantId,
-                                "email", email,
+                                "userId", userId,
                                 "password", password
                         ))))
                 .andExpect(status().isOk())

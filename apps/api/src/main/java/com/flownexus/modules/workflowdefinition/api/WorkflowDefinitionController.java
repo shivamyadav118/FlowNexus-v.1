@@ -44,7 +44,7 @@ public class WorkflowDefinitionController {
                 req.departmentId(),
                 req.name(),
                 req.description(),
-                principal.actorId());
+                principal);
         return ResponseEntity.status(HttpStatus.CREATED).body(def);
     }
 
@@ -92,7 +92,7 @@ public class WorkflowDefinitionController {
             @PathVariable UUID id,
             @RequestBody EditDraftRequest req) {
         return ResponseEntity.ok(
-                service.editDraft(principal.tenantId(), id, req.name(), req.description(), req.departmentId()));
+                service.editDraft(principal.tenantId(), id, req.name(), req.description(), req.departmentId(), principal));
     }
 
     // POST /api/workflows/{id}/publish
@@ -103,7 +103,7 @@ public class WorkflowDefinitionController {
             @RequestBody(required = false) PublishRequest req) {
         String defJson = req != null ? req.definitionJson() : null;
         return ResponseEntity.ok(
-                service.validateAndPublish(principal.tenantId(), id, principal.actorId(), defJson));
+                service.validateAndPublish(principal.tenantId(), id, principal, defJson));
     }
 
     // POST /api/workflows/{id}/archive
@@ -111,7 +111,7 @@ public class WorkflowDefinitionController {
     public ResponseEntity<WorkflowDefinition> archive(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id) {
-        return ResponseEntity.ok(service.archive(principal.tenantId(), id));
+        return ResponseEntity.ok(service.archive(principal.tenantId(), id, principal));
     }
 
     // POST /api/workflows/{id}/new-draft
@@ -120,7 +120,7 @@ public class WorkflowDefinitionController {
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(service.createNewDraftFromPublished(principal.tenantId(), id));
+                .body(service.createNewDraftFromPublished(principal.tenantId(), id, principal));
     }
 
     // POST /api/workflows/{id}/versions/{versionId}/phases — add a phase to a draft version

@@ -6,6 +6,49 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FlowNexus — Multi-Tenant Workflow Platform</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      corePlugins: { preflight: false },
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            bg: '#090d16',
+            card: '#0f1623',
+            cardHover: '#141d2e',
+            borderSubtle: '#1e293b',
+            accent: '#6366f1',
+            accentBlue: '#3b82f6',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    .sa-shell button { font-family: inherit; cursor: pointer; }
+    .sa-nav-active {
+      background: linear-gradient(90deg, rgba(99, 102, 241, 0.16) 0%, rgba(59, 130, 246, 0.06) 100%) !important;
+      border-color: rgba(99, 102, 241, 0.35) !important;
+      color: #f8fafc !important;
+    }
+    .sa-glass-panel {
+      background: rgba(15, 22, 35, 0.92);
+      border: 1px solid #1e293b;
+    }
+    @keyframes sa-pulse-ring {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.2); }
+    }
+    .sa-pulse-amber { animation: sa-pulse-ring 1.8s infinite; }
+  </style>
 </head>
 
 <body>

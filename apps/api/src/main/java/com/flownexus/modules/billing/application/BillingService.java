@@ -56,6 +56,17 @@ public class BillingService {
     }
 
     @Transactional(readOnly = true)
+    public java.util.Optional<OrganizationSubscription> findByTenantId(UUID tenantId) {
+        return subRepo.findByTenantId(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public Organization getOrganizationByTenantId(UUID tenantId) {
+        return platformOrgService.findByTenantId(tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Organization not found for tenant: " + tenantId));
+    }
+
+    @Transactional(readOnly = true)
     public List<BillingInvoice> listInvoicesForTenant(UUID tenantId) {
         return invoiceRepo.findAllByTenantIdOrderByCreatedAtDesc(tenantId);
     }

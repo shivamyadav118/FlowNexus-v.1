@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
 export function PlatformLoginPage() {
-  const { isAuthenticated, homeRoute, loginPlatform } = useAuth();
+  const { session, isAuthenticated, homeRoute, loginPlatform } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -12,7 +12,7 @@ export function PlatformLoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (isAuthenticated) {
+  if (isAuthenticated && session?.scope === 'PLATFORM') {
     return <Navigate to={homeRoute} replace />;
   }
 
@@ -79,6 +79,12 @@ export function PlatformLoginPage() {
           <button type="submit" className="login-submit" disabled={submitting}>
             {submitting ? 'Authenticating...' : 'Sign In to Platform Console'}
           </button>
+
+          <div className="login-footer-links">
+            <Link to="/login" className="link-btn">
+              Organization Workspace Sign In
+            </Link>
+          </div>
         </form>
       </div>
     </div>

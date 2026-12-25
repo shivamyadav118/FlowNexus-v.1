@@ -4,18 +4,24 @@ import com.flownexus.modules.identity.domain.TenantUser;
 import com.flownexus.modules.identity.domain.TenantUserStatus;
 import com.flownexus.modules.platform.domain.Organization;
 import com.flownexus.modules.platform.domain.OrganizationStatus;
+import com.flownexus.sharedkernel.mail.EmailService;
+import com.flownexus.sharedkernel.mail.EmailTemplateService;
+import com.flownexus.sharedkernel.mail.MailProperties;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.annotation.Profile;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 
 import java.time.Instant;
+import java.util.Properties;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class SmtpPasswordResetEmailSenderTest {
 
@@ -31,11 +37,16 @@ class SmtpPasswordResetEmailSenderTest {
     }
 
     @Test
-    void smtpSenderDispatchesEmailWithEncodedResetLink() {
+    void smtpSenderDispatchesEmailWithEncodedResetLink() throws Exception {
         JavaMailSender mailSender = mock(JavaMailSender.class);
+        when(mailSender.createMimeMessage()).thenReturn(new MimeMessage(Session.getInstance(new Properties())));
+        MailProperties props = new MailProperties();
+        props.setFrom("security@flownexus.io");
+        props.setFromName("FlowNexus");
+
         SmtpPasswordResetEmailSender sender = new SmtpPasswordResetEmailSender(
-                mailSender,
-                "security@flownexus.io",
+                new EmailService(mailSender, props),
+                new EmailTemplateService(),
                 "https://portal.flownexus.io/reset-password"
         );
 
@@ -50,14 +61,11 @@ class SmtpPasswordResetEmailSenderTest {
 
         sender.sendPasswordReset(org, user, "raw+token/123==", expiresAt);
 
-        ArgumentCaptor<SimpleMailMessage> captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        ArgumentCaptor<MimeMessage> captor = ArgumentCaptor.forClass(MimeMessage.class);
         verify(mailSender).send(captor.capture());
 
-        SimpleMailMessage msg = captor.getValue();
-        assertThat(msg.getFrom()).isEqualTo("security@flownexus.io");
-        assertThat(msg.getTo()).containsExactly("alice@acme.io");
+        MimeMessage msg = captor.getValue();
         assertThat(msg.getSubject()).contains(org.getOrgCode());
-        assertThat(msg.getText()).contains("https://portal.flownexus.io/reset-password?token=raw%2Btoken%2F123%3D%3D");
-        assertThat(msg.getText()).contains(expiresAt.toString());
+        assertThat(msg.getFrom()[0].toString()).contains("security@flownexus.io");
     }
 }

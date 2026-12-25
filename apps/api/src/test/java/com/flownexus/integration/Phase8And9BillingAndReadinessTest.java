@@ -123,13 +123,15 @@ class Phase8And9BillingAndReadinessTest {
 
     private String createAndLogin(String email, String role, UUID orgId, Instant now) throws Exception {
         UUID id = UUID.randomUUID();
-        tenantUserRepository.save(new TenantUser(id, tenantId, orgId, email,
-                passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now));
+        TenantUser user = new TenantUser(id, tenantId, orgId, email,
+                passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
+        tenantUserRepository.save(user);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, id, role));
         String resp = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tenantId.toString(), "email", email, "password", "Pass123!"))))
+                                "tenantId", tenantId.toString(), "userId", user.getUserCode(), "password", "Pass123!"))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         return objectMapper.readTree(resp).get("accessToken").asText();
     }

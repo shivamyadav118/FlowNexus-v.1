@@ -171,14 +171,15 @@ public class WorkflowRuntimeService {
         boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
         UUID effectiveDeptId = departmentId;
         if (!isOrgAdmin) {
-            UUID userDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
-                    .map(TenantUser::getPrimaryDepartmentId)
-                    .orElse(null);
-            if (departmentId != null && !departmentId.equals(userDept)) {
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (departmentId != null && !authorizedDepts.contains(departmentId)) {
                 throw new AccessDeniedException("Cannot query queued tasks for another department.");
             }
-            if (effectiveDeptId == null && userDept != null) {
-                effectiveDeptId = userDept;
+            if (effectiveDeptId == null) {
+                if (authorizedDepts.isEmpty()) {
+                    return List.of();
+                }
+                effectiveDeptId = authorizedDepts.get(0);
             }
         }
         return listQueuedTasks(tenantId, effectiveDeptId, roleCode);
@@ -228,9 +229,8 @@ public class WorkflowRuntimeService {
                 .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
 
         if (!isOrgAdmin && task.getTargetDepartmentId() != null) {
-            TenantUser manager = identityUserService.findByIdAndTenantId(actorId, tenantId)
-                    .orElseThrow(() -> new AccessDeniedException("Manager user not found."));
-            if (!task.getTargetDepartmentId().equals(manager.getPrimaryDepartmentId())) {
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (!authorizedDepts.contains(task.getTargetDepartmentId())) {
                 throw new AccessDeniedException("Dept Manager can only reassign tasks in their own department.");
             }
         }
@@ -498,11 +498,9 @@ public class WorkflowRuntimeService {
         }
         boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
         if (isDeptManager) {
-            UUID deptId = identityUserService.findByIdAndTenantId(requesterId, tenantId)
-                    .map(TenantUser::getPrimaryDepartmentId)
-                    .orElse(null);
-            if (deptId != null) {
-                return instanceRepo.findAllVisibleToDeptManager(tenantId, requesterId, deptId);
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, requesterId);
+            if (!authorizedDepts.isEmpty()) {
+                return instanceRepo.findAllVisibleToDeptManager(tenantId, requesterId, authorizedDepts.get(0));
             }
         }
         // Default: employee — own instances only
@@ -535,6 +533,16 @@ public class WorkflowRuntimeService {
         return historyRepo.findAllByInstanceIdAndTenantIdOrderByCreatedAtAsc(instanceId, tenantId);
     }
 
+    @Transactional(readOnly = true)
+    public List<WorkflowInstance> listAllInstancesForTelemetry(UUID tenantId) {
+        return instanceRepo.findAllByTenantId(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowTask> listAllTasksForTelemetry(UUID tenantId) {
+        return taskRepo.findAllByTenantId(tenantId);
+    }
+
     private void verifyInstanceVisibility(UUID tenantId, WorkflowInstance instance, UUID actorId, Set<String> actorRoles) {
         boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
         if (isOrgAdmin || instance.getRequesterId().equals(actorId)) {
@@ -546,10 +554,8 @@ public class WorkflowRuntimeService {
         }
         boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
         if (isDeptManager) {
-            UUID mgrDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
-                    .map(TenantUser::getPrimaryDepartmentId)
-                    .orElse(null);
-            if (mgrDept != null && tasks.stream().anyMatch(t -> mgrDept.equals(t.getTargetDepartmentId()))) {
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (tasks.stream().anyMatch(t -> t.getTargetDepartmentId() != null && authorizedDepts.contains(t.getTargetDepartmentId()))) {
                 return;
             }
         }
@@ -828,10 +834,8 @@ public class WorkflowRuntimeService {
             return;
         }
         if (task.getTargetDepartmentId() != null) {
-            UUID userDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
-                    .map(TenantUser::getPrimaryDepartmentId)
-                    .orElse(null);
-            if (userDept == null || !userDept.equals(task.getTargetDepartmentId())) {
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (!authorizedDepts.contains(task.getTargetDepartmentId())) {
                 throw new AccessDeniedException("User does not belong to the target department queue.");
             }
         }
@@ -852,10 +856,8 @@ public class WorkflowRuntimeService {
             if (task.getTargetDepartmentId() == null) {
                 return;
             }
-            UUID mgrDept = identityUserService.findByIdAndTenantId(actorId, tenantId)
-                    .map(TenantUser::getPrimaryDepartmentId)
-                    .orElse(null);
-            if (mgrDept != null && mgrDept.equals(task.getTargetDepartmentId())) {
+            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (authorizedDepts.contains(task.getTargetDepartmentId())) {
                 return;
             }
         }

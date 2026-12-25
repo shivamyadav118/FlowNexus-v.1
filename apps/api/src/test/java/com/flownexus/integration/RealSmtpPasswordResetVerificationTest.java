@@ -96,8 +96,10 @@ class RealSmtpPasswordResetVerificationTest {
 
         UUID userId = UUID.randomUUID();
         String email = "smtp-user-" + uniq + "@inbox.local";
-        tenantUserRepository.save(new TenantUser(userId, tenantId, orgId, email,
-                passwordEncoder.encode("OldPass123!"), "SMTP Verify User", TenantUserStatus.ACTIVE, now));
+        TenantUser user = new TenantUser(userId, tenantId, orgId, email,
+                passwordEncoder.encode("OldPass123!"), "SMTP Verify User", TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
+        tenantUserRepository.save(user);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, userId, RoleConstants.TENANT_EMPLOYEE));
 
         // 1. Trigger forgot-password -> dispatches real SMTP email to Mailpit
@@ -153,7 +155,7 @@ class RealSmtpPasswordResetVerificationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "tenantId", tenantId.toString(),
-                                "email", email,
+                                "userId", user.getUserCode(),
                                 "password", "NewStrongPass456!"))))
                 .andExpect(status().isOk());
 

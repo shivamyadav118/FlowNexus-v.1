@@ -54,6 +54,10 @@ public class OutboxEvent {
         this.publishedAt = Instant.now();
     }
 
+    public void markFailed() {
+        this.status = OutboxStatus.FAILED;
+    }
+
     public UUID getId()            { return id; }
     public UUID getTenantId()      { return tenantId; }
     public String getAggregateType(){ return aggregateType; }

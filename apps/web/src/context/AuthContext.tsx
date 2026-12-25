@@ -7,9 +7,28 @@ import {
   logoutTenant as apiLogoutTenant,
   PrincipalScope,
   refreshAuthToken,
+  refreshPlatformAuthToken,
   setRefreshSessionHandler,
   setUnauthorizedHandler,
 } from '../api/client';
+
+const SESSION_HINT_KEY = 'fn_session_hint';
+function readSessionHint(): 'platform' | 'tenant' | null {
+  try {
+    const v = window.sessionStorage.getItem(SESSION_HINT_KEY);
+    return v === 'platform' || v === 'tenant' ? v : null;
+  } catch {
+    return null;
+  }
+}
+function writeSessionHint(scope: 'platform' | 'tenant' | null): void {
+  try {
+    if (scope) window.sessionStorage.setItem(SESSION_HINT_KEY, scope);
+    else window.sessionStorage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
 
 export const ROLES = {
   PLATFORM_SUPER_ADMIN: 'ROLE_PLATFORM_SUPER_ADMIN',
@@ -34,7 +53,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   initializing: boolean;
   homeRoute: string;
-  loginTenant: (tenantId: string, email: string, password: string) => Promise<string>;
+  loginTenant: (tenantId: string, userId: string, password: string) => Promise<string>;
   loginPlatform: (email: string, password: string) => Promise<string>;
   refreshSession: () => Promise<string | null>;
   logout: () => Promise<void>;
@@ -72,51 +91,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Access tokens remain strictly in-memory; refresh tokens live in HttpOnly cookies.
   const [session, setSession] = useState<AuthSession | null>(null);
   const [initializing, setInitializing] = useState(true);
+  const refreshInFlightRef = React.useRef<Promise<string | null> | null>(null);
 
   const clearSession = useCallback(() => {
+    writeSessionHint(null);
     setSession(null);
   }, []);
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
-    try {
-      const res = await refreshAuthToken();
-      const token = res.accessToken ?? res.token ?? '';
-      if (!token) {
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+    const isPlatformPath = window.location.pathname.startsWith('/platform');
+    const hint = readSessionHint();
+    const usePlatform = hint === 'platform' || (hint === null && isPlatformPath);
+    const promise = (async () => {
+      try {
+        const res = usePlatform ? await refreshPlatformAuthToken() : await refreshAuthToken();
+        const token = res.accessToken ?? res.token ?? '';
+        if (!token) {
+          clearSession();
+          return null;
+        }
+        let organizationId: string | null = null;
+        let resolvedEmail = '';
+        let resolvedRoles = res.roles;
+        let resolvedPermissions: string[] = [];
+
+        if (res.scope === 'TENANT') {
+          try {
+            const me = await fetchTenantMe(token);
+            organizationId = me.organizationId;
+            resolvedEmail = me.email;
+            resolvedRoles = me.roles;
+            resolvedPermissions = me.permissions ?? [];
+          } catch {
+            // Ignore optional profile enrichment failure
+          }
+        }
+
+        writeSessionHint(res.scope === 'PLATFORM' ? 'platform' : 'tenant');
+        setSession((prev) => ({
+          accessToken: token,
+          expiresAt: res.expiresAt,
+          scope: res.scope,
+          tenantId: res.tenantId,
+          organizationId: organizationId ?? prev?.organizationId ?? null,
+          email: resolvedEmail || prev?.email || '',
+          roles: resolvedRoles,
+          permissions: resolvedPermissions.length > 0 ? resolvedPermissions : prev?.permissions ?? [],
+        }));
+        return token;
+      } catch {
         clearSession();
         return null;
+      } finally {
+        refreshInFlightRef.current = null;
       }
-      let organizationId: string | null = null;
-      let resolvedEmail = '';
-      let resolvedRoles = res.roles;
-      let resolvedPermissions: string[] = [];
-
-      if (res.scope === 'TENANT') {
-        try {
-          const me = await fetchTenantMe(token);
-          organizationId = me.organizationId;
-          resolvedEmail = me.email;
-          resolvedRoles = me.roles;
-          resolvedPermissions = me.permissions ?? [];
-        } catch {
-          // Ignore optional profile enrichment failure
-        }
-      }
-
-      setSession((prev) => ({
-        accessToken: token,
-        expiresAt: res.expiresAt,
-        scope: res.scope,
-        tenantId: res.tenantId,
-        organizationId: organizationId ?? prev?.organizationId ?? null,
-        email: resolvedEmail || prev?.email || '',
-        roles: resolvedRoles,
-        permissions: resolvedPermissions.length > 0 ? resolvedPermissions : prev?.permissions ?? [],
-      }));
-      return token;
-    } catch {
-      clearSession();
-      return null;
-    }
+    })();
+    refreshInFlightRef.current = promise;
+    return promise;
   }, [clearSession]);
 
   useEffect(() => {
@@ -130,6 +164,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const hint = readSessionHint();
+    const onPublicLogin =
+      window.location.pathname === '/login' || window.location.pathname === '/platform/login';
+    if (!hint && onPublicLogin) {
+      setInitializing(false);
+      return;
+    }
     void refreshSession().finally(() => {
       if (active) {
         setInitializing(false);
@@ -141,15 +182,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshSession]);
 
   const loginTenant = useCallback(
-    async (tenantId: string, email: string, password: string): Promise<string> => {
-      const res = await apiLoginTenant(tenantId.trim(), email.trim(), password);
+    async (tenantId: string, userId: string, password: string): Promise<string> => {
+      const res = await apiLoginTenant(tenantId.trim(), userId.trim(), password);
       const token = res.accessToken ?? res.token ?? '';
       if (!token) {
         throw new Error('Authentication response did not include an access token');
       }
 
       let organizationId: string | null = null;
-      let resolvedEmail = email.trim();
+      let resolvedEmail = userId.trim();
       let resolvedRoles = res.roles;
       let resolvedPermissions: string[] = [];
       try {
@@ -172,6 +213,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         roles: resolvedRoles,
         permissions: resolvedPermissions,
       };
+      writeSessionHint('tenant');
       setSession(nextSession);
       return resolveHomeRoute(nextSession.scope, nextSession.roles);
     },
@@ -195,6 +237,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       roles: res.roles,
       permissions: [],
     };
+    writeSessionHint('platform');
     setSession(nextSession);
     return resolveHomeRoute(nextSession.scope, nextSession.roles);
   }, []);

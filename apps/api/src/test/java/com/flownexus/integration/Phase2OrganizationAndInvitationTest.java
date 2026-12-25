@@ -44,6 +44,8 @@ class Phase2OrganizationAndInvitationTest {
     @Autowired InvitationRepository invitationRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.organization.infrastructure.OrganizationSettingsRepository organizationSettingsRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
@@ -59,12 +61,15 @@ class Phase2OrganizationAndInvitationTest {
 
         UUID adminId = UUID.randomUUID();
         String adminEmail = "admin-" + uniq + "@org.local";
-        tenantUserRepository.save(new TenantUser(adminId, tenantId, orgId, adminEmail,
-                passwordEncoder.encode("AdminPass1!"), "Org Admin", TenantUserStatus.ACTIVE, now));
-        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, adminId, RoleConstants.TENANT_ORG_ADMIN));
+        TenantUser admin = new TenantUser(adminId, tenantId, orgId, adminEmail,
+                passwordEncoder.encode("AdminPass1!"), "Org Admin", TenantUserStatus.ACTIVE, now);
+        admin.markEmailVerified(now);
+        tenantUserRepository.save(admin);
+        identityUserService.assignRole(tenantId, adminId, RoleConstants.TENANT_ORG_ADMIN);
+        Phase1TestHelper.approveCoreConfiguration(organizationSettingsRepository, tenantId, orgId, adminId, now);
 
         String body = objectMapper.writeValueAsString(Map.of(
-                "tenantId", tenantId.toString(), "email", adminEmail, "password", "AdminPass1!"));
+                "tenantId", tenantId.toString(), "userId", admin.getUserCode(), "password", "AdminPass1!"));
         String resp = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
@@ -194,6 +199,7 @@ class Phase2OrganizationAndInvitationTest {
     }
 
     private String sendInvite(UUID deptId, UUID teamId, String email) throws Exception {
+        Phase1TestHelper.approveCoreConfiguration(organizationSettingsRepository, tenantId, orgId, orgId, Instant.now());
         String body = objectMapper.writeValueAsString(Map.of(
                 "email", email, "displayName", "Test Emp",
                 "teamId", teamId.toString(), "roleCode", "ROLE_TENANT_EMPLOYEE"
@@ -206,11 +212,6 @@ class Phase2OrganizationAndInvitationTest {
     }
 
     private String loginTenant(String email, String password) throws Exception {
-        String body = objectMapper.writeValueAsString(Map.of(
-                "tenantId", tenantId.toString(), "email", email, "password", password));
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(resp).get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tenantId, email, password);
     }
 }

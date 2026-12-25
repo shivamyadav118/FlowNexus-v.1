@@ -2,12 +2,14 @@ import React from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ROLES, useAuth } from './context/AuthContext';
+import { ActivateOrganizationPage } from './pages/ActivateOrganizationPage';
 import { DeptManagerDashboard } from './pages/DeptManagerDashboard';
 import { EmployeeDashboard } from './pages/EmployeeDashboard';
 import { LoginPage } from './pages/LoginPage';
 import { OrgAdminDashboard } from './pages/OrgAdminDashboard';
 import { PlatformLoginPage } from './pages/PlatformLoginPage';
 import { SuperAdminDashboard } from './pages/SuperAdminDashboard';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 function RootRedirect() {
   const { isAuthenticated, homeRoute } = useAuth();
@@ -18,6 +20,8 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/activate-organization" element={<ActivateOrganizationPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
       <Route path="/platform/login" element={<PlatformLoginPage />} />
 
       <Route

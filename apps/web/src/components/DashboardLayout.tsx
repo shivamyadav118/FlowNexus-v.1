@@ -58,27 +58,33 @@ export function DashboardLayout({
         </div>
 
         <nav aria-label={`${roleLabel} navigation`}>
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${currentSection === item.id ? 'active' : ''}`}
-              onClick={() => handleSelect(item.id)}
-            >
-              <span>{item.label}</span>
-              {item.badge !== undefined && <span className="badge-pill">{item.badge}</span>}
-            </button>
-          ))}
+          {navItems.map((item) => {
+            const showBadge =
+              item.badge !== undefined &&
+              item.badge !== null &&
+              item.badge !== '' &&
+              item.badge !== 0 &&
+              item.badge !== '0';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`nav-item ${currentSection === item.id ? 'active' : ''}`}
+                onClick={() => handleSelect(item.id)}
+              >
+                <span>{item.label}</span>
+                {showBadge && <span className="badge-pill">{item.badge}</span>}
+              </button>
+            );
+          })}
         </nav>
       </aside>
 
       <div className="main-area">
         <header className="topbar">
-          <input
-            className="search-input"
-            placeholder="Search anything... (Ctrl + K)"
-            aria-label="Search"
-          />
+          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+            {navItems.find((i) => i.id === currentSection)?.label ?? roleLabel}
+          </div>
 
           <div className="user-bar">
             <div className="user-meta">

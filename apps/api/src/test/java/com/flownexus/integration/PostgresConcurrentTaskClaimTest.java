@@ -179,6 +179,7 @@ class PostgresConcurrentTaskClaimTest {
         UUID id = UUID.randomUUID();
         TenantUser user = new TenantUser(id, tenantId, orgId, email,
                 passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
         user.setPrimaryMembership(deptId, null, now);
         tenantUserRepository.save(user);
         tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, id, RoleConstants.TENANT_EMPLOYEE));
@@ -186,12 +187,7 @@ class PostgresConcurrentTaskClaimTest {
     }
 
     private String login(UUID tenantId, String email) throws Exception {
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tenantId.toString(), "email", email, "password", "Pass123!"))))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(resp).get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tenantId, email, "Pass123!");
     }
 
     private void addPhase(String token, UUID defId, UUID verId, int order, String nodeType,

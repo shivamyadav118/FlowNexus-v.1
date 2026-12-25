@@ -17,4 +17,6 @@ public interface SupportAccessSessionRepository extends JpaRepository<SupportAcc
     List<SupportAccessSession> findAllByTenantId(UUID tenantId);
 
     List<SupportAccessSession> findAllByStatus(SupportAccessStatus status);
+
+    List<SupportAccessSession> findAllByOrderByCreatedAtDesc();
 }

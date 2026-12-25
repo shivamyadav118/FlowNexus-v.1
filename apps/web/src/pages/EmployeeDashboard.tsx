@@ -1,20 +1,31 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   cancelWorkflowInstance,
+  claimQueuedTask,
   createWorkflowDraft,
+  DesignationHistoryItem,
+  DesignationItem,
+  EmployeeItem,
   EmployeeSummary,
+  fetchDesignations,
+  fetchEmployeeById,
+  fetchEmployeeDesignationHistory,
   fetchEmployeeSummary,
   fetchNotifications,
   fetchPublishedWorkflows,
+  fetchQueuedTasks,
+  fetchTenantMe,
   fetchWorkflowFormFields,
   fetchWorkflowInstances,
   NotificationItem,
   resubmitWorkflowInstance,
   submitWorkflowInstance,
+  TenantMeResponse,
   updateWorkflowDraft,
   WorkflowDefinitionItem,
   WorkflowFormFieldItem,
   WorkflowInstanceItem,
+  WorkflowTaskItem,
 } from '../api/client';
 import { DashboardLayout, NavItem } from '../components/DashboardLayout';
 import { useAuth } from '../context/AuthContext';
@@ -43,6 +54,49 @@ export function EmployeeDashboard() {
   const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
   const [cancelCategory, setCancelCategory] = useState('NO_LONGER_NEEDED');
   const [cancelExplanation, setCancelExplanation] = useState('');
+
+  // My Tasks & My Profile real state
+  const [myTasks, setMyTasks] = useState<WorkflowTaskItem[]>([]);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [profileMe, setProfileMe] = useState<TenantMeResponse | null>(null);
+  const [profileEmployee, setProfileEmployee] = useState<EmployeeItem | null>(null);
+  const [profileDesignations, setProfileDesignations] = useState<DesignationItem[]>([]);
+  const [profileHistory, setProfileHistory] = useState<DesignationHistoryItem[]>([]);
+
+  const loadTasks = useCallback(async () => {
+    if (!session?.accessToken) return;
+    setTasksError(null);
+    try {
+      const list = await fetchQueuedTasks(session.accessToken);
+      setMyTasks(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setMyTasks([]);
+      setTasksError(err instanceof Error ? err.message : 'Unable to load queued tasks');
+    }
+  }, [session?.accessToken]);
+
+  const loadProfile = useCallback(async () => {
+    if (!session?.accessToken) return;
+    try {
+      const me = await fetchTenantMe(session.accessToken);
+      setProfileMe(me);
+      const [emp, desigs, hist] = await Promise.all([
+        fetchEmployeeById(session.accessToken, me.userId).catch(() => null),
+        fetchDesignations(session.accessToken, { includeArchived: true, page: 0, size: 200 }).catch(() => null),
+        fetchEmployeeDesignationHistory(session.accessToken, me.userId, { page: 0, size: 20 }).catch(() => null),
+      ]);
+      setProfileEmployee(emp);
+      setProfileDesignations(desigs && Array.isArray(desigs.content) ? desigs.content : []);
+      setProfileHistory(hist && Array.isArray(hist.content) ? hist.content : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load profile');
+    }
+  }, [session?.accessToken]);
+
+  useEffect(() => {
+    if (section === 'tasks') void loadTasks();
+    if (section === 'profile') void loadProfile();
+  }, [section, loadTasks, loadProfile]);
 
   const loadAll = useCallback(async () => {
     if (!session?.accessToken) return;
@@ -185,10 +239,12 @@ export function EmployeeDashboard() {
 
   const navItems: NavItem[] = [
     { id: 'overview', label: 'My Dashboard' },
+    { id: 'tasks', label: 'My Tasks', badge: myTasks.length },
     { id: 'start', label: 'Start Workflow' },
     { id: 'drafts', label: 'My Drafts & Sent Back', badge: draftsAndSentBack.length },
     { id: 'approvals', label: 'Submitted Requests', badge: summary?.myInProgress },
     { id: 'notifications', label: 'Notifications', badge: summary?.unreadNotifications },
+    { id: 'profile', label: 'My Profile' },
   ];
 
   return (
@@ -482,6 +538,131 @@ export function EmployeeDashboard() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {section === 'tasks' && (
+        <div className="card">
+          <div className="card-title">
+            <span>My Tasks ({myTasks.length})</span>
+            <button type="button" className="btn-secondary" onClick={() => void loadTasks()}>Refresh</button>
+          </div>
+          {tasksError && <div className="login-error" style={{ marginBottom: 12 }}>{tasksError}</div>}
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Task</th>
+                <th>Instance</th>
+                <th>Target Role</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {myTasks.map((t) => (
+                <tr key={t.id}>
+                  <td><code>{t.id.slice(0, 8)}</code></td>
+                  <td><code>{t.instanceId.slice(0, 8)}</code></td>
+                  <td>{t.targetRoleCode ?? 'ANY'}</td>
+                  <td><span className="status-chip">{t.status}</span></td>
+                  <td>
+                    {t.status === 'QUEUED' && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busyAction !== null}
+                        onClick={async () => {
+                          if (!session?.accessToken) return;
+                          setBusyAction(`claim-${t.id}`);
+                          setError(null);
+                          try {
+                            await claimQueuedTask(session.accessToken, t.id);
+                            setNotice(`Claimed task ${t.id.slice(0, 8)}.`);
+                            await loadTasks();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to claim task');
+                          } finally {
+                            setBusyAction(null);
+                          }
+                        }}
+                      >
+                        {busyAction === `claim-${t.id}` ? 'Claiming...' : 'Claim'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {myTasks.length === 0 && !tasksError && (
+                <tr><td colSpan={5} className="muted-copy">No workflow tasks currently queued for you.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {section === 'profile' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card">
+            <div className="card-title">
+              <span>My Profile</span>
+              <button type="button" className="btn-secondary" onClick={() => void loadProfile()}>Refresh</button>
+            </div>
+            <div className="form-grid">
+              <div><div className="kpi-label">Display Name</div><strong>{profileEmployee?.displayName ?? '—'}</strong></div>
+              <div><div className="kpi-label">Email</div><strong>{profileMe?.email ?? session?.email ?? '—'}</strong></div>
+              <div><div className="kpi-label">Status</div><strong>{profileEmployee?.status ?? 'ACTIVE'}</strong></div>
+              <div>
+                <div className="kpi-label">Current Designation</div>
+                <strong>
+                  {profileEmployee?.designationId
+                    ? (() => {
+                        const d = profileDesignations.find((x) => x.id === profileEmployee.designationId);
+                        return d ? `${d.name} (${d.code})` : profileEmployee.designationId;
+                      })()
+                    : 'Unassigned'}
+                </strong>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div className="kpi-label">Assigned Roles</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                  {(profileMe?.roles ?? session?.roles ?? []).map((r) => (
+                    <span key={r} className="status-chip">{r}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-title"><span>My Designation History</span></div>
+            {profileHistory.length === 0 ? (
+              <p className="muted-copy">No designation history recorded.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Designation</th>
+                    <th>Valid From</th>
+                    <th>Valid To</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {profileHistory.map((h) => {
+                    const d = h.designationId ? profileDesignations.find((x) => x.id === h.designationId) : undefined;
+                    return (
+                      <tr key={h.id}>
+                        <td>{h.designationId ? (d ? `${d.name} (${d.code})` : h.designationId) : 'Cleared (None)'}</td>
+                        <td>{new Date(h.validFrom).toLocaleString()}</td>
+                        <td>{h.validTo ? new Date(h.validTo).toLocaleString() : 'Current'}</td>
+                        <td>{h.reason ?? '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       )}
     </DashboardLayout>

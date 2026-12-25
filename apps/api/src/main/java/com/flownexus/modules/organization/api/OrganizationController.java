@@ -101,14 +101,71 @@ public class OrganizationController {
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
     public SettingsResponse updateSettings(@Valid @RequestBody UpdateSettingsRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return SettingsResponse.from(service.updateSettings(principal.tenantId(), principal.organizationId(), req.invitationExpiryHours(), principal));
+        return SettingsResponse.from(service.updateSettings(
+                principal.tenantId(),
+                principal.organizationId(),
+                req.invitationExpiryHours(),
+                req.designationEnabled(),
+                principal
+        ));
+    }
+
+    // ── Core Organization Configuration Gate ─────────────────────────────────
+
+    @GetMapping("/organization/core-config")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public CoreConfigResponse getCoreConfig() {
+        var principal = TenantContext.requireTenantPrincipal();
+        return CoreConfigResponse.from(service.getCoreConfiguration(principal.tenantId(), principal.organizationId()));
+    }
+
+    @PutMapping("/organization/core-config")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public CoreConfigResponse updateCoreConfig(@RequestBody UpdateCoreConfigRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return CoreConfigResponse.from(service.updateCoreConfiguration(
+                principal.tenantId(),
+                principal.organizationId(),
+                req.orgStructureConfigured(),
+                req.employeeDesignationConfigured(),
+                req.rolesConfigured(),
+                req.permissionsConfigured(),
+                req.accessScopesConfigured(),
+                principal
+        ));
+    }
+
+    @PostMapping("/organization/core-config/submit")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public CoreConfigResponse submitCoreConfig() {
+        var principal = TenantContext.requireTenantPrincipal();
+        return CoreConfigResponse.from(service.submitCoreConfiguration(principal.tenantId(), principal.organizationId(), principal));
+    }
+
+    @PostMapping("/organization/core-config/approve")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public CoreConfigResponse approveCoreConfig() {
+        var principal = TenantContext.requireTenantPrincipal();
+        return CoreConfigResponse.from(service.approveCoreConfiguration(principal.tenantId(), principal.organizationId(), principal));
+    }
+
+    @PostMapping("/organization/core-config/reject")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public CoreConfigResponse rejectCoreConfig(@RequestBody(required = false) ReasonRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return CoreConfigResponse.from(service.rejectCoreConfiguration(
+                principal.tenantId(),
+                principal.organizationId(),
+                req == null ? null : req.reason(),
+                principal
+        ));
     }
 
     // ── Records ──────────────────────────────────────────────────────────────
 
     public record NameRequest(@NotBlank String name) {}
     public record ReasonRequest(String reason) {}
-    public record UpdateSettingsRequest(@Min(1) @Max(720) int invitationExpiryHours) {}
+    public record UpdateSettingsRequest(@Min(1) @Max(720) Integer invitationExpiryHours, Boolean designationEnabled) {}
 
     public record DeptResponse(UUID id, UUID tenantId, String name, String status, Instant createdAt) {
         static DeptResponse from(Department d) {
@@ -122,9 +179,61 @@ public class OrganizationController {
         }
     }
 
-    public record SettingsResponse(UUID tenantId, int invitationExpiryHours) {
+    public record SettingsResponse(UUID tenantId, int invitationExpiryHours, boolean designationEnabled) {
         static SettingsResponse from(OrganizationSettings s) {
-            return new SettingsResponse(s.getTenantId(), s.getInvitationExpiryHours());
+            return new SettingsResponse(s.getTenantId(), s.getInvitationExpiryHours(), s.isDesignationEnabled());
+        }
+    }
+
+    public record UpdateCoreConfigRequest(
+            boolean orgStructureConfigured,
+            boolean employeeDesignationConfigured,
+            boolean rolesConfigured,
+            boolean permissionsConfigured,
+            boolean accessScopesConfigured
+    ) {}
+
+    public record CoreConfigResponse(
+            UUID tenantId,
+            String status,
+            boolean invitationsAllowed,
+            boolean allAreasConfigured,
+            boolean designationEnabled,
+            long currentVersion,
+            Long submittedVersion,
+            Long approvedVersion,
+            String invalidationReason,
+            boolean orgStructureConfigured,
+            boolean employeeDesignationConfigured,
+            boolean rolesConfigured,
+            boolean permissionsConfigured,
+            boolean accessScopesConfigured,
+            UUID approvedBy,
+            Instant approvedAt,
+            String rejectionReason,
+            Instant updatedAt
+    ) {
+        static CoreConfigResponse from(OrganizationSettings s) {
+            return new CoreConfigResponse(
+                    s.getTenantId(),
+                    s.getCoreConfigStatus().name(),
+                    s.isInvitationsAllowed(),
+                    s.allCoreAreasConfigured(),
+                    s.isDesignationEnabled(),
+                    s.getCoreConfigVersion(),
+                    s.getCoreConfigSubmittedVersion(),
+                    s.getCoreConfigApprovedVersion(),
+                    s.getCoreConfigInvalidationReason(),
+                    s.isOrgStructureConfigured(),
+                    s.isEmployeeDesignationConfigured(),
+                    s.isRolesConfigured(),
+                    s.isPermissionsConfigured(),
+                    s.isAccessScopesConfigured(),
+                    s.getCoreConfigApprovedBy(),
+                    s.getCoreConfigApprovedAt(),
+                    s.getCoreConfigRejectionReason(),
+                    s.getUpdatedAt()
+            );
         }
     }
 }

@@ -6,15 +6,21 @@ import com.flownexus.modules.identity.domain.Role;
 import com.flownexus.modules.identity.domain.RolePermission;
 import com.flownexus.modules.identity.domain.TenantUser;
 import com.flownexus.modules.identity.domain.TenantUserRole;
+import com.flownexus.modules.identity.domain.TenantUserRoleScope;
 import com.flownexus.modules.identity.infrastructure.PermissionRepository;
 import com.flownexus.modules.identity.infrastructure.RolePermissionRepository;
 import com.flownexus.modules.identity.infrastructure.RoleRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRoleRepository;
+import com.flownexus.modules.identity.infrastructure.TenantUserRoleScopeRepository;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
 import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
+import com.flownexus.sharedkernel.security.AuthorizationEvaluator;
+import com.flownexus.sharedkernel.security.CoreSecurityConfigChangedEvent;
 import com.flownexus.sharedkernel.security.PrincipalScope;
+import com.flownexus.sharedkernel.security.ResourceTargetDescriptor;
 import com.flownexus.sharedkernel.security.RoleConstants;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,7 +48,11 @@ public class RbacService {
     private final RolePermissionRepository rolePermissionRepository;
     private final TenantUserRepository userRepository;
     private final TenantUserRoleRepository userRoleRepository;
+    private final TenantUserRoleScopeRepository scopeRepository;
+    private final IdentityUserService identityUserService;
+    private final AuthorizationEvaluator authorizationEvaluator;
     private final AuditService auditService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public RbacService(
             RoleRepository roleRepository,
@@ -50,14 +60,22 @@ public class RbacService {
             RolePermissionRepository rolePermissionRepository,
             TenantUserRepository userRepository,
             TenantUserRoleRepository userRoleRepository,
-            AuditService auditService
+            TenantUserRoleScopeRepository scopeRepository,
+            IdentityUserService identityUserService,
+            AuthorizationEvaluator authorizationEvaluator,
+            AuditService auditService,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.roleRepository = roleRepository;
         this.permissionRepository = permissionRepository;
         this.rolePermissionRepository = rolePermissionRepository;
         this.userRepository = userRepository;
         this.userRoleRepository = userRoleRepository;
+        this.scopeRepository = scopeRepository;
+        this.identityUserService = identityUserService;
+        this.authorizationEvaluator = authorizationEvaluator;
         this.auditService = auditService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -132,6 +150,14 @@ public class RbacService {
                 normalizedCode
         );
 
+        eventPublisher.publishEvent(new CoreSecurityConfigChangedEvent(
+                tenantId,
+                organizationId,
+                actor.actorId(),
+                primaryRole(actor),
+                "CUSTOM_ROLE_CREATED:" + normalizedCode
+        ));
+
         return role;
     }
 
@@ -160,7 +186,21 @@ public class RbacService {
         if (!isOrgAdmin && isPrivilegedRole(role)) {
             throw new AccessDeniedException("Only Organization Admin may assign Organization Admin or privileged management roles");
         }
+        if (actor.actorId().equals(user.getId()) && !isOrgAdmin) {
+            throw new AccessDeniedException("Users cannot modify their own role assignments");
+        }
+        if (!isOrgAdmin) {
+            if (departmentId == null) {
+                throw new AccessDeniedException("Non-admin role assignments require an explicit department scope");
+            }
+            authorizationEvaluator.requireAccess(
+                    actor,
+                    "RBAC_ROLE_MANAGE",
+                    ResourceTargetDescriptor.forDepartment(tenantId, departmentId)
+            );
+        }
 
+        Instant now = Instant.now();
         TenantUserRole assignment = userRoleRepository.save(new TenantUserRole(
                 UUID.randomUUID(),
                 tenantId,
@@ -169,8 +209,23 @@ public class RbacService {
                 role.getId(),
                 departmentId,
                 actor.actorId(),
-                Instant.now()
+                now
         ));
+
+        if (RoleConstants.TENANT_ORG_ADMIN.equals(role.getCode())) {
+            scopeRepository.save(TenantUserRoleScope.organization(tenantId, assignment.getId(), actor.actorId(), now));
+        } else if (departmentId != null) {
+            scopeRepository.save(TenantUserRoleScope.department(tenantId, assignment.getId(), departmentId, actor.actorId(), now));
+        } else if (RoleConstants.TENANT_EMPLOYEE.equals(role.getCode())) {
+            scopeRepository.save(TenantUserRoleScope.assignedOnly(tenantId, assignment.getId(), actor.actorId(), now));
+            scopeRepository.save(TenantUserRoleScope.requesterOwned(tenantId, assignment.getId(), actor.actorId(), now));
+        } else {
+            scopeRepository.save(TenantUserRoleScope.pendingReview(tenantId, assignment.getId(), "RBAC_ASSIGN_NO_DEPT", actor.actorId(), now));
+        }
+
+        user.bumpTokenVersion(now);
+        userRepository.save(user);
+        identityUserService.revokeAllRefreshTokensForUser(user.getId(), "USER_ROLE_ASSIGNED");
 
         auditService.recordTenantEvent(
                 tenantId,

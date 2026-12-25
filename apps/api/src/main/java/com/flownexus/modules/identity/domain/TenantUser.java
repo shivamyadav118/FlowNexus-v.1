@@ -49,8 +49,17 @@ public class TenantUser {
     @Column(name = "primary_team_id")
     private UUID primaryTeamId;
 
+    @Column(name = "designation_id")
+    private UUID designationId;
+
     @Column(name = "token_version", nullable = false)
     private long tokenVersion;
+
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified;
+
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -94,6 +103,7 @@ public class TenantUser {
         this.displayName = displayName;
         this.status = status;
         this.tokenVersion = 1L;
+        this.emailVerified = false;
         this.createdAt = now;
         this.updatedAt = now;
     }
@@ -108,6 +118,10 @@ public class TenantUser {
 
     public void regenerateUserCode() {
         this.userCode = generateUserCode();
+    }
+
+    public static String normalizeUserCode(String rawUserCode) {
+        return rawUserCode == null ? "" : rawUserCode.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     public void changePasswordHash(String passwordHash, Instant now) {
@@ -142,6 +156,30 @@ public class TenantUser {
         this.updatedAt = now;
     }
 
+    public void updateDesignationId(UUID designationId, Instant now) {
+        this.designationId = designationId;
+        this.updatedAt = now == null ? Instant.now() : now;
+    }
+
+    public void markEmailVerified(Instant now) {
+        this.emailVerified = true;
+        if (this.emailVerifiedAt == null) {
+            this.emailVerifiedAt = now;
+        }
+        this.updatedAt = now;
+    }
+
+    public void changeEmail(String newNormalizedEmail, Instant now) {
+        this.normalizedEmail = newNormalizedEmail;
+        this.emailVerified = false;
+        this.emailVerifiedAt = null;
+        this.tokenVersion += 1;
+        this.updatedAt = now;
+    }
+
+    public boolean isEmailVerified() { return emailVerified; }
+    public Instant getEmailVerifiedAt() { return emailVerifiedAt; }
+
     public UUID getId() { return id; }
     public UUID getTenantId() { return tenantId; }
     public UUID getOrganizationId() { return organizationId; }
@@ -152,6 +190,7 @@ public class TenantUser {
     public TenantUserStatus getStatus() { return status; }
     public UUID getPrimaryDepartmentId() { return primaryDepartmentId; }
     public UUID getPrimaryTeamId() { return primaryTeamId; }
+    public UUID getDesignationId() { return designationId; }
     public long getTokenVersion() { return tokenVersion; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

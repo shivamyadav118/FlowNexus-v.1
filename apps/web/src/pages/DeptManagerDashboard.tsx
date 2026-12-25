@@ -2,14 +2,21 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   approveWorkflowTask,
   claimQueuedTask,
+  CoreConfigurationItem,
   DeptManagerSummary,
+  DesignationItem,
+  EmployeeItem,
+  fetchCoreConfiguration,
   fetchDeptManagerSummary,
+  fetchDesignations,
+  fetchEmployees,
   fetchQueuedTasks,
   rejectWorkflowTask,
   sendBackWorkflowTask,
   WorkflowTaskItem,
 } from '../api/client';
 import { DashboardLayout, NavItem } from '../components/DashboardLayout';
+import { EmployeeDesignationPanel } from '../components/EmployeeDesignationPanel';
 import { useAuth } from '../context/AuthContext';
 
 export function DeptManagerDashboard() {
@@ -23,6 +30,10 @@ export function DeptManagerDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionComment, setActionComment] = useState('');
+  const [teamMembers, setTeamMembers] = useState<EmployeeItem[]>([]);
+  const [designations, setDesignations] = useState<DesignationItem[]>([]);
+  const [coreConfig, setCoreConfig] = useState<CoreConfigurationItem | null>(null);
+  const [selectedMember, setSelectedMember] = useState<EmployeeItem | null>(null);
 
   const load = useCallback(async () => {
     if (!session?.accessToken) return;
@@ -31,8 +42,18 @@ export function DeptManagerDashboard() {
     try {
       const sum = await fetchDeptManagerSummary(session.accessToken);
       setSummary(sum);
-      const tasks = await fetchQueuedTasks(session.accessToken, sum.departmentId || undefined);
+      const [tasks, emps, desigs, cfg] = await Promise.all([
+        fetchQueuedTasks(session.accessToken, sum.departmentId || undefined),
+        fetchEmployees(session.accessToken).catch(() => [] as EmployeeItem[]),
+        fetchDesignations(session.accessToken, { includeArchived: true, page: 0, size: 200 }).catch(() => null),
+        fetchCoreConfiguration(session.accessToken).catch(() => null),
+      ]);
       setQueuedTasks(tasks);
+      const empList = Array.isArray(emps) ? emps : [];
+      setTeamMembers(empList);
+      setSelectedMember((prev) => (prev ? empList.find((e) => e.id === prev.id) ?? null : null));
+      if (desigs && Array.isArray(desigs.content)) setDesignations(desigs.content);
+      if (cfg) setCoreConfig(cfg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load department dashboard');
     } finally {
@@ -262,7 +283,73 @@ export function DeptManagerDashboard() {
         </div>
       )}
 
-      {section !== 'overview' && section !== 'queues' && (
+      {section === 'team' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card">
+            <div className="card-title">
+              <span>Team Members ({teamMembers.length})</span>
+              <button type="button" className="btn-secondary" onClick={() => void load()}>
+                Refresh
+              </button>
+            </div>
+            {teamMembers.length === 0 ? (
+              <p className="muted-copy">No team members found in your department scope.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Designation</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {teamMembers.map((emp) => {
+                    const desig = emp.designationId ? designations.find((d) => d.id === emp.designationId) : undefined;
+                    return (
+                      <tr key={emp.id}>
+                        <td>{emp.displayName}</td>
+                        <td>{emp.email}</td>
+                        <td>{desig ? `${desig.name} (${desig.code})` : emp.designationId ?? '—'}</td>
+                        <td><span className={`status-chip ${emp.status === 'ACTIVE' ? '' : 'warn'}`}>{emp.status}</span></td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => {
+                              setError(null);
+                              setSelectedMember(emp);
+                            }}
+                          >
+                            Designation &amp; History
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          {selectedMember && session?.accessToken && (
+            <EmployeeDesignationPanel
+              token={session.accessToken}
+              employee={selectedMember}
+              designations={designations}
+              designationEnabled={coreConfig?.designationEnabled ?? false}
+              onClose={() => setSelectedMember(null)}
+              onUpdated={load}
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+            />
+          )}
+        </div>
+      )}
+
+      {section !== 'overview' && section !== 'queues' && section !== 'team' && (
         <div className="card">
           <div className="card-title">{navItems.find((i) => i.id === section)?.label}</div>
           <p className="muted-copy">Select Role Queues to claim, approve, reject, or send back tasks.</p>

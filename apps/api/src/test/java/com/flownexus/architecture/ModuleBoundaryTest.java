@@ -42,4 +42,15 @@ class ModuleBoundaryTest {
                 )
                 .check(CLASSES);
     }
+
+    @Test
+    void sharedkernelMustNotDependOnModulesOrJpaRepositories() {
+        noClasses()
+                .that().resideInAPackage("com.flownexus.sharedkernel..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.flownexus.modules..",
+                        "org.springframework.data.jpa.."
+                )
+                .check(CLASSES);
+    }
 }

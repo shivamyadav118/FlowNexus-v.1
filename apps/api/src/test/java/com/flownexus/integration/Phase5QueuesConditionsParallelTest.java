@@ -50,6 +50,7 @@ class Phase5QueuesConditionsParallelTest {
     @Autowired DepartmentRepository departmentRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
@@ -238,19 +239,15 @@ class Phase5QueuesConditionsParallelTest {
         UUID id = UUID.randomUUID();
         TenantUser user = new TenantUser(id, tenantId, orgId, email,
                 passwordEncoder.encode("Pass123!"), email, TenantUserStatus.ACTIVE, now);
+        user.markEmailVerified(now);
         user.setPrimaryMembership(primaryDeptId, null, now);
         tenantUserRepository.save(user);
-        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, id, role));
+        identityUserService.assignRole(tenantId, id, role, primaryDeptId, null);
         return id;
     }
 
     private String login(String email) throws Exception {
-        String resp = mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "tenantId", tenantId.toString(), "email", email, "password", "Pass123!"))))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(resp).get("accessToken").asText();
+        return Phase1TestHelper.loginByEmail(mockMvc, objectMapper, tenantUserRepository, tenantId, email, "Pass123!");
     }
 
     private UUID createWorkflow(String name) throws Exception {

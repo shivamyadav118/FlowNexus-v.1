@@ -14,29 +14,30 @@ import java.util.UUID;
 @Repository
 public interface WorkflowInstanceRepository extends JpaRepository<WorkflowInstance, UUID> {
 
-    Optional<WorkflowInstance> findByIdAndTenantId(UUID id, UUID tenantId);
+        Optional<WorkflowInstance> findByIdAndTenantId(UUID id, UUID tenantId);
 
-    Optional<WorkflowInstance> findByTenantIdAndRequesterIdAndIdempotencyKey(
-            UUID tenantId, UUID requesterId, String idempotencyKey);
+        Optional<WorkflowInstance> findByTenantIdAndRequesterIdAndIdempotencyKey(
+                        UUID tenantId, UUID requesterId, String idempotencyKey);
 
-    List<WorkflowInstance> findAllByTenantId(UUID tenantId);
+        List<WorkflowInstance> findAllByTenantId(UUID tenantId);
 
-    List<WorkflowInstance> findAllByTenantIdAndRequesterId(UUID tenantId, UUID requesterId);
+        List<WorkflowInstance> findAllByTenantIdAndRequesterId(UUID tenantId, UUID requesterId);
 
-    List<WorkflowInstance> findAllByTenantIdAndStatus(UUID tenantId, InstanceStatus status);
+        List<WorkflowInstance> findAllByTenantIdAndStatus(UUID tenantId, InstanceStatus status);
 
-    /**
-     * Returns distinct instances that are either requested by the manager or have at least one task
-     * targeting the given department. Used for dept-manager scoped visibility.
-     */
-    @Query("""
-            SELECT DISTINCT i FROM WorkflowInstance i
-              LEFT JOIN WorkflowTask t ON t.instanceId = i.id
-             WHERE i.tenantId = :tenantId
-               AND (i.requesterId = :requesterId OR t.targetDepartmentId = :departmentId)
-            """)
-    List<WorkflowInstance> findAllVisibleToDeptManager(
-            @Param("tenantId") UUID tenantId,
-            @Param("requesterId") UUID requesterId,
-            @Param("departmentId") UUID departmentId);
+        /**
+         * Returns distinct instances that are either requested by the manager or have
+         * at least one task
+         * targeting the given department. Used for dept-manager scoped visibility.
+         */
+        @Query("""
+                        SELECT DISTINCT i FROM WorkflowInstance i
+                          LEFT JOIN WorkflowTask t ON t.instanceId = i.id
+                         WHERE i.tenantId = :tenantId
+                           AND (i.requesterId = :requesterId OR t.targetDepartmentId = :departmentId)
+                        """)
+        List<WorkflowInstance> findAllVisibleToDeptManager(
+                        @Param("tenantId") UUID tenantId,
+                        @Param("requesterId") UUID requesterId,
+                        @Param("departmentId") UUID departmentId);
 }

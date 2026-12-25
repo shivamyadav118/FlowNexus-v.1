@@ -36,6 +36,19 @@ public class BillingController {
         ));
     }
 
+    @GetMapping("/api/platform/billing/organizations/{tenantId}/subscription")
+    @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
+    public ResponseEntity<Map<String, Object>> getSubscriptionForPlatformAdmin(
+            @PathVariable UUID tenantId) {
+        var org = service.getOrganizationByTenantId(tenantId);
+        OrganizationSubscription sub = service.getOrInitForOrganization(org.getTenantId(), org.getId());
+        List<BillingInvoice> invoices = service.listInvoicesForTenant(org.getTenantId());
+        return ResponseEntity.ok(Map.of(
+                "subscription", sub,
+                "invoices", invoices
+        ));
+    }
+
     @PutMapping("/api/platform/billing/organizations/{tenantId}/subscription")
     @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
     public ResponseEntity<OrganizationSubscription> configureSubscription(

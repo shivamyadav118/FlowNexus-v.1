@@ -1,20 +1,29 @@
 package com.flownexus.modules.identity.application;
 
 import com.flownexus.modules.identity.domain.Permission;
+import com.flownexus.modules.identity.domain.ReactivationChallenge;
 import com.flownexus.modules.identity.domain.RefreshToken;
 import com.flownexus.modules.identity.domain.Role;
 import com.flownexus.modules.identity.domain.RolePermission;
+import com.flownexus.modules.identity.domain.ScopeStatus;
 import com.flownexus.modules.identity.domain.TenantUser;
 import com.flownexus.modules.identity.domain.TenantUserRole;
+import com.flownexus.modules.identity.domain.TenantUserRoleScope;
 import com.flownexus.modules.identity.domain.TenantUserStatus;
 import com.flownexus.modules.identity.infrastructure.PermissionRepository;
+import com.flownexus.modules.identity.infrastructure.ReactivationChallengeRepository;
 import com.flownexus.modules.identity.infrastructure.RefreshTokenRepository;
 import com.flownexus.modules.identity.infrastructure.RolePermissionRepository;
 import com.flownexus.modules.identity.infrastructure.RoleRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRoleRepository;
+import com.flownexus.modules.identity.infrastructure.TenantUserRoleScopeRepository;
+import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.security.EmployeeDesignationPort;
+import com.flownexus.sharedkernel.security.EmployeeDesignationSnapshot;
 import com.flownexus.sharedkernel.security.PrincipalScope;
 import com.flownexus.sharedkernel.security.RoleConstants;
+import com.flownexus.sharedkernel.security.ScopeType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,7 +39,7 @@ import java.util.UUID;
  * Keeps identity.infrastructure encapsulated within the identity module boundary.
  */
 @Service
-public class IdentityUserService {
+public class IdentityUserService implements EmployeeDesignationPort {
 
     private static final Set<String> PRIVILEGED_PERMISSIONS = Set.of("RBAC_ROLE_MANAGE", "ORG_EMPLOYEE_MANAGE");
 
@@ -40,6 +49,8 @@ public class IdentityUserService {
     private final RolePermissionRepository rolePermissionRepository;
     private final PermissionRepository permissionRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final TenantUserRoleScopeRepository scopeRepository;
+    private final ReactivationChallengeRepository reactivationChallengeRepository;
 
     public IdentityUserService(
             TenantUserRepository userRepository,
@@ -47,7 +58,9 @@ public class IdentityUserService {
             RoleRepository roleRepository,
             RolePermissionRepository rolePermissionRepository,
             PermissionRepository permissionRepository,
-            RefreshTokenRepository refreshTokenRepository
+            RefreshTokenRepository refreshTokenRepository,
+            TenantUserRoleScopeRepository scopeRepository,
+            ReactivationChallengeRepository reactivationChallengeRepository
     ) {
         this.userRepository = userRepository;
         this.userRoleRepository = userRoleRepository;
@@ -55,6 +68,8 @@ public class IdentityUserService {
         this.rolePermissionRepository = rolePermissionRepository;
         this.permissionRepository = permissionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
+        this.scopeRepository = scopeRepository;
+        this.reactivationChallengeRepository = reactivationChallengeRepository;
     }
 
     @Transactional(readOnly = true)
@@ -69,8 +84,30 @@ public class IdentityUserService {
 
     @Transactional(readOnly = true)
     public List<TenantUser> listByTenantId(UUID tenantId) {
-        return userRepository.findAll().stream()
-                .filter(u -> u.getTenantId().equals(tenantId))
+        return userRepository.findByTenantId(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TenantUser> listByTenantIdAndDepartmentIds(UUID tenantId, List<UUID> departmentIds) {
+        if (departmentIds == null || departmentIds.isEmpty()) {
+            return List.of();
+        }
+        return userRepository.findByTenantIdAndPrimaryDepartmentIdIn(tenantId, departmentIds);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UUID> findAuthorizedDepartmentIds(UUID tenantId, UUID actorId) {
+        List<UUID> assignmentIds = userRoleRepository.findByTenantIdAndUserId(tenantId, actorId).stream()
+                .map(TenantUserRole::getId)
+                .toList();
+        if (assignmentIds.isEmpty()) {
+            return List.of();
+        }
+        return scopeRepository.findByTenantIdAndTenantUserRoleIdInAndScopeStatus(
+                        tenantId, assignmentIds, ScopeStatus.ACTIVE).stream()
+                .filter(s -> s.getScopeType() == ScopeType.DEPARTMENT && s.getDepartmentId() != null)
+                .map(TenantUserRoleScope::getDepartmentId)
+                .distinct()
                 .toList();
     }
 
@@ -105,9 +142,21 @@ public class IdentityUserService {
     @Transactional
     public void assignRole(UUID tenantId, UUID userId, String roleCode, UUID departmentId, UUID grantedBy) {
         UUID roleId = resolveRoleId(tenantId, roleCode);
-        userRoleRepository.save(new TenantUserRole(
-                UUID.randomUUID(), tenantId, userId, roleCode, roleId, departmentId, grantedBy, Instant.now()
+        Instant now = Instant.now();
+        TenantUserRole assignment = userRoleRepository.save(new TenantUserRole(
+                UUID.randomUUID(), tenantId, userId, roleCode, roleId, departmentId, grantedBy, now
         ));
+        String normalizedCode = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
+        if (RoleConstants.TENANT_ORG_ADMIN.equals(normalizedCode)) {
+            scopeRepository.save(TenantUserRoleScope.organization(tenantId, assignment.getId(), grantedBy, now));
+        } else if (departmentId != null) {
+            scopeRepository.save(TenantUserRoleScope.department(tenantId, assignment.getId(), departmentId, grantedBy, now));
+        } else if (RoleConstants.TENANT_EMPLOYEE.equals(normalizedCode)) {
+            scopeRepository.save(TenantUserRoleScope.assignedOnly(tenantId, assignment.getId(), grantedBy, now));
+            scopeRepository.save(TenantUserRoleScope.requesterOwned(tenantId, assignment.getId(), grantedBy, now));
+        } else {
+            scopeRepository.save(TenantUserRoleScope.pendingReview(tenantId, assignment.getId(), "ASSIGN_ROLE_NO_DEPT", grantedBy, now));
+        }
     }
 
     @Transactional
@@ -117,6 +166,11 @@ public class IdentityUserService {
         for (String roleCode : roleCodes) {
             assignRole(tenantId, userId, roleCode, departmentId, grantedBy);
         }
+        userRepository.findByIdAndTenantId(userId, tenantId).ifPresent(u -> {
+            u.bumpTokenVersion(Instant.now());
+            userRepository.save(u);
+        });
+        revokeAllRefreshTokensForUser(userId, "USER_ROLES_REPLACED");
     }
 
     @Transactional
@@ -127,6 +181,68 @@ public class IdentityUserService {
         for (RefreshToken token : activeTokens) {
             token.revoke(now, reason, null);
             refreshTokenRepository.save(token);
+        }
+    }
+
+    @Transactional
+    public void revokeAllRefreshTokensForTenant(UUID tenantId, String reason) {
+        Instant now = Instant.now();
+        List<RefreshToken> activeTokens = refreshTokenRepository.findByTenantIdAndRevokedAtIsNull(tenantId);
+        for (RefreshToken token : activeTokens) {
+            token.revoke(now, reason, null);
+            refreshTokenRepository.save(token);
+        }
+    }
+
+    @Transactional
+    public String issueReactivationChallenge(UUID tenantId, UUID userId, Instant expiresAt) {
+        for (ReactivationChallenge old : reactivationChallengeRepository.findByTenantIdAndUserIdAndStatus(tenantId, userId, "PENDING")) {
+            old.revoke();
+            reactivationChallengeRepository.save(old);
+        }
+        byte[] bytes = new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        String rawToken = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        String hash = sha256Hex(rawToken);
+        reactivationChallengeRepository.save(new ReactivationChallenge(
+                UUID.randomUUID(), tenantId, userId, hash, expiresAt, Instant.now()
+        ));
+        return rawToken;
+    }
+
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
+    public void verifyAndConsumeReactivationChallenge(UUID tenantId, UUID userId, String rawToken) {
+        if (rawToken == null || rawToken.isBlank()) {
+            throw new IllegalArgumentException("Reactivation challenge token is required");
+        }
+        String hash = sha256Hex(rawToken.trim());
+        ReactivationChallenge challenge = reactivationChallengeRepository
+                .findByTenantUserAndHashForUpdate(tenantId, userId, hash)
+                .orElse(null);
+        if (challenge == null) {
+            for (ReactivationChallenge pending : reactivationChallengeRepository.findByTenantIdAndUserIdAndStatus(tenantId, userId, "PENDING")) {
+                pending.recordFailedAttempt();
+                reactivationChallengeRepository.save(pending);
+            }
+            throw new IllegalArgumentException("Invalid reactivation challenge token");
+        }
+        Instant now = Instant.now();
+        if (!challenge.isPendingAndValid(now)) {
+            throw new IllegalArgumentException("Reactivation challenge is expired, already used, or locked");
+        }
+        int consumed = reactivationChallengeRepository.consumeIfPendingAndValid(challenge.getId(), now);
+        if (consumed == 0) {
+            throw new IllegalArgumentException("Reactivation challenge could not be redeemed");
+        }
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -175,5 +291,47 @@ public class IdentityUserService {
         return findTenantRoleByCode(tenantId, roleCode)
                 .map(Role::getId)
                 .orElse(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<EmployeeDesignationSnapshot> readEmployeeDesignationSnapshot(UUID tenantId, UUID userId) {
+        return userRepository.findByIdAndTenantId(userId, tenantId)
+                .map(u -> new EmployeeDesignationSnapshot(
+                        u.getId(),
+                        u.getTenantId(),
+                        u.getPrimaryDepartmentId(),
+                        u.getDesignationId(),
+                        u.isActive()
+                ));
+    }
+
+    @Override
+    @Transactional
+    public EmployeeDesignationSnapshot lockEmployeeForDesignationUpdate(UUID tenantId, UUID userId) {
+        TenantUser user = userRepository.findByIdAndTenantIdForUpdate(userId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found in organization"));
+        return new EmployeeDesignationSnapshot(
+                user.getId(),
+                user.getTenantId(),
+                user.getPrimaryDepartmentId(),
+                user.getDesignationId(),
+                user.isActive()
+        );
+    }
+
+    @Override
+    @Transactional
+    public void applyDesignationPointer(UUID tenantId, UUID userId, UUID newDesignationId, Instant now) {
+        TenantUser user = userRepository.findByIdAndTenantIdForUpdate(userId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found in organization"));
+        user.updateDesignationId(newDesignationId, now);
+        userRepository.save(user);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean existsActiveEmployeeWithDesignation(UUID tenantId, UUID designationId) {
+        return userRepository.existsByTenantIdAndDesignationIdAndStatus(tenantId, designationId, TenantUserStatus.ACTIVE);
     }
 }

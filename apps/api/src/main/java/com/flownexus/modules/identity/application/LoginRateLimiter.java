@@ -33,6 +33,10 @@ public class LoginRateLimiter {
         enforce("KEY:" + key, maxAttemptsPerMinute);
     }
 
+    public void checkAndRecord(String key, int maxPerMinute) {
+        enforce("KEY:" + key, Math.max(1, maxPerMinute));
+    }
+
     public void checkIpAndIdentifier(String clientIp, String endpoint, String identifierKey) {
         if (clientIp != null && !clientIp.isBlank()) {
             enforce("IP:" + endpoint + ":" + clientIp.trim(), maxAttemptsPerIpPerMinute);

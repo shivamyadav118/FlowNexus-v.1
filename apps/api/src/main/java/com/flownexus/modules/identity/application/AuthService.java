@@ -1,5 +1,6 @@
 package com.flownexus.modules.identity.application;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.flownexus.modules.audit.application.AuditService;
 import com.flownexus.modules.identity.domain.PasswordResetToken;
 import com.flownexus.modules.identity.domain.Permission;
@@ -20,6 +21,7 @@ import com.flownexus.modules.identity.infrastructure.TenantUserRoleRepository;
 import com.flownexus.modules.platform.application.PlatformOrganizationService;
 import com.flownexus.modules.platform.domain.Organization;
 import com.flownexus.modules.platform.domain.PlatformAccount;
+import com.flownexus.sharedkernel.exception.EmailVerificationRequiredException;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
 import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
 import com.flownexus.sharedkernel.security.PrincipalScope;
@@ -112,25 +114,31 @@ public class AuthService {
         return new IdentifiedOrganization(org.getTenantId(), org.getId(), org.getOrgCode(), org.getName());
     }
 
-    @Transactional
-    public LoginResult loginTenant(UUID tenantId, String email, String rawPassword) {
-        return loginTenant(tenantId, email, rawPassword, null);
+    @Transactional(noRollbackFor = {BadCredentialsException.class, EmailVerificationRequiredException.class})
+    public LoginResult loginTenant(UUID tenantId, String userId, String rawPassword) {
+        return loginTenant(tenantId, userId, rawPassword, null);
     }
 
-    @Transactional
-    public LoginResult loginTenant(UUID tenantId, String email, String rawPassword, String clientIp) {
-        String normalized = email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
-        loginRateLimiter.checkIpAndIdentifier(clientIp, "TENANT_LOGIN", tenantId + ":" + normalized);
+    @Transactional(noRollbackFor = {BadCredentialsException.class, EmailVerificationRequiredException.class})
+    public LoginResult loginTenant(UUID tenantId, String userId, String rawPassword, String clientIp) {
+        String normalizedCode = TenantUser.normalizeUserCode(userId);
+        loginRateLimiter.checkIpAndIdentifier(clientIp, "TENANT_LOGIN", tenantId + ":" + normalizedCode);
 
         if (tenantId == null || !platformOrganizationService.isOrganizationActive(tenantId)) {
             throw new BadCredentialsException("Invalid credentials or inactive organization");
         }
-        TenantUser user = userRepository.findByTenantIdAndNormalizedEmail(tenantId, normalized)
+        TenantUser user = userRepository.findByTenantIdAndUserCode(tenantId, normalizedCode)
                 .filter(TenantUser::isActive)
                 .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
 
         if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
             throw new BadCredentialsException("Invalid credentials");
+        }
+
+        if (!user.isEmailVerified()) {
+            throw new EmailVerificationRequiredException(
+                    "Email verification is required before signing in. Please verify your email address or request a new verification link."
+            );
         }
 
         List<String> roles = userRoleRepository.findByTenantIdAndUserId(tenantId, user.getId()).stream()
@@ -219,11 +227,21 @@ public class AuthService {
         );
     }
 
-    @Transactional(noRollbackFor = BadCredentialsException.class)
+    @Transactional(noRollbackFor = {BadCredentialsException.class, EmailVerificationRequiredException.class})
     public LoginResult refresh(String rawRefreshToken) {
+        return refresh(rawRefreshToken, null);
+    }
+
+    @Transactional(noRollbackFor = {BadCredentialsException.class, EmailVerificationRequiredException.class})
+    public LoginResult refresh(String rawRefreshToken, PrincipalScope expectedScope) {
         String tokenHash = sha256(rawRefreshToken);
-        RefreshToken existing = refreshTokenRepository.findByTokenHash(tokenHash)
+        RefreshToken existing = refreshTokenRepository.findByTokenHashForUpdate(tokenHash)
                 .orElseThrow(() -> new BadCredentialsException("Invalid refresh token"));
+
+        PrincipalScope scope = PrincipalScope.valueOf(existing.getScope());
+        if (expectedScope != null && scope != expectedScope) {
+            throw new BadCredentialsException("Refresh token scope mismatch");
+        }
 
         Instant now = Instant.now();
         if (existing.getRevokedAt() != null) {
@@ -232,6 +250,13 @@ public class AuthService {
                 member.revoke(now, "TOKEN_REUSE_DETECTED", null);
                 refreshTokenRepository.save(member);
             }
+            if (scope == PrincipalScope.PLATFORM) {
+                auditService.recordPlatformEvent(null, null, existing.getActorId(), "PLATFORM",
+                        "RefreshToken", existing.getFamilyId().toString(), "TOKEN_REUSE_DETECTED", "IDENTITY_API", null);
+            } else if (existing.getTenantId() != null) {
+                auditService.recordTenantEvent(existing.getTenantId(), null, existing.getActorId(), "TENANT",
+                        "RefreshToken", existing.getFamilyId().toString(), "TOKEN_REUSE_DETECTED", "IDENTITY_API", null);
+            }
             throw new BadCredentialsException("Refresh token reuse detected");
         }
 
@@ -239,7 +264,6 @@ public class AuthService {
             throw new BadCredentialsException("Refresh token expired");
         }
 
-        PrincipalScope scope = PrincipalScope.valueOf(existing.getScope());
         if (scope == PrincipalScope.PLATFORM) {
             PlatformAccount account = platformOrganizationService.findActiveAccountById(existing.getActorId())
                     .orElseThrow(() -> new BadCredentialsException("Account is inactive"));
@@ -264,6 +288,12 @@ public class AuthService {
         TenantUser user = userRepository.findByIdAndTenantId(existing.getActorId(), existing.getTenantId())
                 .filter(TenantUser::isActive)
                 .orElseThrow(() -> new BadCredentialsException("User is inactive"));
+
+        if (!user.isEmailVerified()) {
+            throw new EmailVerificationRequiredException(
+                    "Email verification is required before refreshing your session."
+            );
+        }
 
         List<String> roles = userRoleRepository.findByTenantIdAndUserId(user.getTenantId(), user.getId()).stream()
                 .map(TenantUserRole::getRoleCode)
@@ -337,6 +367,9 @@ public class AuthService {
 
     @Transactional
     public void confirmPasswordReset(String rawToken, String newPassword) {
+        if (newPassword == null || newPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new IllegalArgumentException("Password must not exceed 72 UTF-8 bytes");
+        }
         PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(sha256(rawToken))
                 .orElseThrow(() -> new BadCredentialsException("Invalid or expired password reset token"));
 
@@ -375,6 +408,17 @@ public class AuthService {
     }
 
     @Transactional
+    public void logoutAll(AuthenticatedPrincipal principal, Instant expiresAt, String reason) {
+        if (principal.isTenant()) {
+            userRepository.findByIdAndTenantId(principal.actorId(), principal.tenantId()).ifPresent(u -> {
+                u.bumpTokenVersion(Instant.now());
+                userRepository.save(u);
+            });
+        }
+        revokeToken(principal, expiresAt, reason);
+    }
+
+    @Transactional
     public void revokeToken(AuthenticatedPrincipal principal, Instant expiresAt, String reason) {
         Instant now = Instant.now();
         if (!revokedTokenRepository.existsByJti(principal.tokenId())) {
@@ -406,7 +450,7 @@ public class AuthService {
                 return false;
             }
             return userRepository.findByIdAndTenantId(principal.actorId(), principal.tenantId())
-                    .map(user -> user.isActive() && user.getTokenVersion() == principal.tokenVersion())
+                    .map(user -> user.isActive() && user.isEmailVerified() && user.getTokenVersion() == principal.tokenVersion())
                     .orElse(false);
         }
         return false;
@@ -497,7 +541,7 @@ public class AuthService {
     public record LoginResult(
             String accessToken,
             Instant expiresAt,
-            String refreshToken,
+            @JsonIgnore String refreshToken,
             Instant refreshExpiresAt,
             String scope,
             UUID tenantId,

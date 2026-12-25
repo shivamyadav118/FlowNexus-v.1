@@ -34,6 +34,20 @@ public class NotificationService {
         return outboxRepo.save(new OutboxEvent(tenantId, aggregateType, aggregateId, eventType, payloadJson));
     }
 
+    public void markOutboxPublished(UUID outboxEventId) {
+        outboxRepo.findById(outboxEventId).ifPresent(event -> {
+            event.markPublished();
+            outboxRepo.save(event);
+        });
+    }
+
+    public void markOutboxFailed(UUID outboxEventId) {
+        outboxRepo.findById(outboxEventId).ifPresent(event -> {
+            event.markFailed();
+            outboxRepo.save(event);
+        });
+    }
+
     public Notification notifyUser(UUID tenantId, UUID recipientUserId, UUID instanceId, UUID taskId,
                                    String eventType, String title, String body) {
         recordOutboxEvent(tenantId, "NOTIFICATION", instanceId != null ? instanceId : recipientUserId,

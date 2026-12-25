@@ -36,13 +36,15 @@ public class EmployeeController {
     @GetMapping("/employees")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
     public List<EmployeeResponse> listEmployees() {
-        return employeeService.listByTenant(TenantContext.requireTenantId()).stream().map(EmployeeResponse::from).toList();
+        var principal = TenantContext.requireTenantPrincipal();
+        return employeeService.listForActor(principal).stream().map(EmployeeResponse::from).toList();
     }
 
     @GetMapping("/employees/{userId}")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
     public EmployeeResponse getEmployee(@PathVariable UUID userId) {
-        return EmployeeResponse.from(employeeService.getEmployee(TenantContext.requireTenantId(), userId));
+        var principal = TenantContext.requireTenantPrincipal();
+        return EmployeeResponse.from(employeeService.getEmployeeForActor(principal, userId));
     }
 
     @PostMapping("/employees/{userId}/deactivate")
@@ -50,6 +52,13 @@ public class EmployeeController {
     public EmployeeResponse deactivate(@PathVariable UUID userId, @RequestBody(required = false) ReasonRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
         return EmployeeResponse.from(employeeService.deactivate(principal.tenantId(), userId, principal, req == null ? null : req.reason()));
+    }
+
+    @PostMapping("/employees/{userId}/reactivate-challenge")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
+    public EmployeeLifecycleService.ReactivationChallengeResult createReactivationChallenge(@PathVariable UUID userId) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return employeeService.createReactivationChallenge(principal.tenantId(), userId, principal);
     }
 
     @PostMapping("/employees/{userId}/reactivate")
@@ -62,9 +71,12 @@ public class EmployeeController {
                 principal,
                 req == null ? null : req.reason(),
                 req == null ? null : req.verifiedIdentity(),
+                req == null ? null : req.challengeToken(),
                 req == null ? null : req.departmentId(),
                 req == null ? null : req.teamId(),
-                req == null ? null : req.roleCodes()
+                req == null ? null : req.roleCodes(),
+                req == null ? null : req.designationId(),
+                req != null && Boolean.TRUE.equals(req.clearDesignation())
         ));
     }
 
@@ -84,14 +96,15 @@ public class EmployeeController {
         var principal = TenantContext.requireTenantPrincipal();
         return invitationService.invite(
                 principal.tenantId(), principal.organizationId(),
-                req.email(), req.displayName(), deptId, req.teamId(), req.roleCode(), principal
+                req.email(), req.displayName(), deptId, req.teamId(), req.roleCode(), req.designationId(), principal
         );
     }
 
     @GetMapping("/departments/{deptId}/invitations")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
     public List<InvitationResponse> listInvitations(@PathVariable UUID deptId) {
-        return invitationService.listByDepartment(TenantContext.requireTenantId(), deptId)
+        var principal = TenantContext.requireTenantPrincipal();
+        return invitationService.listByDepartment(principal.tenantId(), deptId, principal)
                 .stream().map(InvitationResponse::from).toList();
     }
 
@@ -112,26 +125,36 @@ public class EmployeeController {
 
     public record ReasonRequest(String reason) {}
 
-    public record ReactivateRequest(String reason, String verifiedIdentity, UUID departmentId, UUID teamId, List<String> roleCodes) {}
+    public record ReactivateRequest(
+            String reason,
+            String verifiedIdentity,
+            String challengeToken,
+            UUID departmentId,
+            UUID teamId,
+            List<String> roleCodes,
+            UUID designationId,
+            Boolean clearDesignation
+    ) {}
 
     public record InviteRequest(
             @NotBlank @Email String email,
             @NotBlank String displayName,
             @NotNull UUID teamId,
-            @NotBlank String roleCode
+            @NotBlank String roleCode,
+            UUID designationId
     ) {}
 
     public record AcceptRequest(@NotBlank String token, @NotBlank String password) {}
 
-    public record EmployeeResponse(UUID id, UUID tenantId, String email, String displayName, String status, UUID departmentId, UUID teamId) {
+    public record EmployeeResponse(UUID id, UUID tenantId, String email, String displayName, String status, UUID departmentId, UUID teamId, UUID designationId) {
         static EmployeeResponse from(TenantUser u) {
-            return new EmployeeResponse(u.getId(), u.getTenantId(), u.getNormalizedEmail(), u.getDisplayName(), u.getStatus().name(), u.getPrimaryDepartmentId(), u.getPrimaryTeamId());
+            return new EmployeeResponse(u.getId(), u.getTenantId(), u.getNormalizedEmail(), u.getDisplayName(), u.getStatus().name(), u.getPrimaryDepartmentId(), u.getPrimaryTeamId(), u.getDesignationId());
         }
     }
 
-    public record InvitationResponse(UUID id, String email, String displayName, UUID departmentId, UUID teamId, String roleCode, String status, Instant expiresAt) {
+    public record InvitationResponse(UUID id, String email, String displayName, UUID departmentId, UUID teamId, String roleCode, UUID designationId, String status, Instant expiresAt) {
         static InvitationResponse from(Invitation inv) {
-            return new InvitationResponse(inv.getId(), inv.getNormalizedEmail(), inv.getDisplayName(), inv.getDepartmentId(), inv.getTeamId(), inv.getRoleCode(), inv.getStatus().name(), inv.getExpiresAt());
+            return new InvitationResponse(inv.getId(), inv.getNormalizedEmail(), inv.getDisplayName(), inv.getDepartmentId(), inv.getTeamId(), inv.getRoleCode(), inv.getDesignationId(), inv.getStatus().name(), inv.getExpiresAt());
         }
     }
 

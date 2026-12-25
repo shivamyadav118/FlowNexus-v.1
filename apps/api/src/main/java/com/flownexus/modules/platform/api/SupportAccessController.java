@@ -22,6 +22,12 @@ public class SupportAccessController {
         this.service = service;
     }
 
+    @GetMapping("/api/platform/support-access")
+    @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
+    public ResponseEntity<List<SupportAccessSession>> listAllForPlatform() {
+        return ResponseEntity.ok(service.listAllSessions());
+    }
+
     @PostMapping("/api/platform/support-access/request")
     @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
     public ResponseEntity<SupportAccessSession> requestNormal(

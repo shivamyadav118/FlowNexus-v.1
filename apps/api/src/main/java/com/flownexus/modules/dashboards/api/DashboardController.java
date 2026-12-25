@@ -6,9 +6,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 public class DashboardController {
@@ -23,6 +25,12 @@ public class DashboardController {
     @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
     public ResponseEntity<Map<String, Object>> superAdminSummary() {
         return ResponseEntity.ok(service.getSuperAdminSummary());
+    }
+
+    @GetMapping("/api/platform/organizations/{id}/management-overview")
+    @PreAuthorize("hasAuthority('SCOPE_PLATFORM') and hasAuthority('ROLE_PLATFORM_SUPER_ADMIN')")
+    public ResponseEntity<Map<String, Object>> organizationManagementOverview(@PathVariable UUID id) {
+        return ResponseEntity.ok(service.getOrganizationManagementOverview(id));
     }
 
     @GetMapping("/api/dashboard/org-admin")

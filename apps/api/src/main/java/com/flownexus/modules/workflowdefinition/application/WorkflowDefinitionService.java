@@ -3,6 +3,10 @@ package com.flownexus.modules.workflowdefinition.application;
 import com.flownexus.modules.workflowdefinition.domain.*;
 import com.flownexus.modules.workflowdefinition.infrastructure.*;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
+import com.flownexus.sharedkernel.security.AuthorizationEvaluator;
+import com.flownexus.sharedkernel.security.ResourceTargetDescriptor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,22 +32,33 @@ public class WorkflowDefinitionService {
     private final WorkflowPhaseRepository      phaseRepo;
     private final WorkflowFormFieldRepository  fieldRepo;
     private final WorkflowConditionRepository  conditionRepo;
+    private final AuthorizationEvaluator       authorizationEvaluator;
 
     public WorkflowDefinitionService(WorkflowDefinitionRepository definitionRepo,
                                      WorkflowVersionRepository versionRepo,
                                      WorkflowPhaseRepository phaseRepo,
                                      WorkflowFormFieldRepository fieldRepo,
-                                     WorkflowConditionRepository conditionRepo) {
-        this.definitionRepo = definitionRepo;
-        this.versionRepo    = versionRepo;
-        this.phaseRepo      = phaseRepo;
-        this.fieldRepo      = fieldRepo;
-        this.conditionRepo  = conditionRepo;
+                                     WorkflowConditionRepository conditionRepo,
+                                     AuthorizationEvaluator authorizationEvaluator) {
+        this.definitionRepo         = definitionRepo;
+        this.versionRepo            = versionRepo;
+        this.phaseRepo              = phaseRepo;
+        this.fieldRepo              = fieldRepo;
+        this.conditionRepo          = conditionRepo;
+        this.authorizationEvaluator = authorizationEvaluator;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
     // CREATE DRAFT
     // ─────────────────────────────────────────────────────────────────────────
+    public WorkflowDefinition createDraft(UUID tenantId, UUID organizationId, UUID departmentId,
+                                          String name, String description, AuthenticatedPrincipal actor) {
+        if (actor == null || !actor.isTenant()) {
+            throw new AccessDeniedException("Tenant authentication required");
+        }
+        return createDraft(tenantId, organizationId, departmentId, name, description, actor.actorId());
+    }
+
     public WorkflowDefinition createDraft(UUID tenantId, UUID organizationId, UUID departmentId,
                                           String name, String description, UUID createdBy) {
         WorkflowDefinition def = new WorkflowDefinition(
@@ -61,6 +76,18 @@ public class WorkflowDefinitionService {
     // EDIT DRAFT (metadata only — phases/fields updated via dedicated endpoints)
     // ─────────────────────────────────────────────────────────────────────────
     public WorkflowDefinition editDraft(UUID tenantId, UUID definitionId,
+                                        String name, String description, UUID departmentId,
+                                        AuthenticatedPrincipal actor) {
+        WorkflowDefinition def = requireDefinition(tenantId, definitionId);
+        requireDefinitionManageAccess(actor, tenantId, def.getDepartmentId(), def.getId(), def.getCreatedBy());
+        if (departmentId != null && !departmentId.equals(def.getDepartmentId())) {
+            requireDefinitionManageAccess(actor, tenantId, departmentId, def.getId(), def.getCreatedBy());
+        }
+        def.updateDraft(name, description, departmentId);  // throws if not DRAFT
+        return definitionRepo.save(def);
+    }
+
+    public WorkflowDefinition editDraft(UUID tenantId, UUID definitionId,
                                          String name, String description, UUID departmentId) {
         WorkflowDefinition def = requireDefinition(tenantId, definitionId);
         def.updateDraft(name, description, departmentId);  // throws if not DRAFT
@@ -70,6 +97,13 @@ public class WorkflowDefinitionService {
     // ─────────────────────────────────────────────────────────────────────────
     // VALIDATE AND PUBLISH
     // ─────────────────────────────────────────────────────────────────────────
+    public WorkflowDefinition validateAndPublish(UUID tenantId, UUID definitionId,
+                                                 AuthenticatedPrincipal actor, String definitionJson) {
+        WorkflowDefinition def = requireDefinition(tenantId, definitionId);
+        requireDefinitionManageAccess(actor, tenantId, def.getDepartmentId(), def.getId(), def.getCreatedBy());
+        return validateAndPublish(tenantId, definitionId, actor.actorId(), definitionJson);
+    }
+
     public WorkflowDefinition validateAndPublish(UUID tenantId, UUID definitionId,
                                                   UUID publishedBy, String definitionJson) {
         WorkflowDefinition def = requireDefinition(tenantId, definitionId);
@@ -111,6 +145,13 @@ public class WorkflowDefinitionService {
     // ─────────────────────────────────────────────────────────────────────────
     // ARCHIVE
     // ─────────────────────────────────────────────────────────────────────────
+    public WorkflowDefinition archive(UUID tenantId, UUID definitionId, AuthenticatedPrincipal actor) {
+        WorkflowDefinition def = requireDefinition(tenantId, definitionId);
+        requireDefinitionManageAccess(actor, tenantId, def.getDepartmentId(), def.getId(), def.getCreatedBy());
+        def.archive();
+        return definitionRepo.save(def);
+    }
+
     public WorkflowDefinition archive(UUID tenantId, UUID definitionId) {
         WorkflowDefinition def = requireDefinition(tenantId, definitionId);
         def.archive();
@@ -120,6 +161,12 @@ public class WorkflowDefinitionService {
     // ─────────────────────────────────────────────────────────────────────────
     // CREATE NEW DRAFT FROM PUBLISHED  (original published version unchanged)
     // ─────────────────────────────────────────────────────────────────────────
+    public WorkflowVersion createNewDraftFromPublished(UUID tenantId, UUID definitionId, AuthenticatedPrincipal actor) {
+        WorkflowDefinition def = requireDefinition(tenantId, definitionId);
+        requireDefinitionManageAccess(actor, tenantId, def.getDepartmentId(), def.getId(), def.getCreatedBy());
+        return createNewDraftFromPublished(tenantId, definitionId);
+    }
+
     public WorkflowVersion createNewDraftFromPublished(UUID tenantId, UUID definitionId) {
         WorkflowDefinition def = requireDefinition(tenantId, definitionId);
         if (def.getStatus() != WorkflowDefinitionStatus.PUBLISHED) {
@@ -226,6 +273,24 @@ public class WorkflowDefinitionService {
     // ─────────────────────────────────────────────────────────────────────────
     // HELPER
     // ─────────────────────────────────────────────────────────────────────────
+    private void requireDefinitionManageAccess(AuthenticatedPrincipal actor, UUID tenantId, UUID departmentId, UUID definitionId, UUID createdBy) {
+        if (actor == null) {
+            throw new AccessDeniedException("Authentication required");
+        }
+        if (createdBy != null && createdBy.equals(actor.actorId())) {
+            return;
+        }
+        ResourceTargetDescriptor target = definitionId != null
+                ? ResourceTargetDescriptor.forResource(tenantId, "WORKFLOW_DEFINITION", definitionId, departmentId)
+                : (departmentId != null
+                        ? ResourceTargetDescriptor.forDepartment(tenantId, departmentId)
+                        : ResourceTargetDescriptor.forOrganization(tenantId));
+        boolean allowed = authorizationEvaluator.hasAccess(actor, "ORG_EMPLOYEE_MANAGE", target)
+                || authorizationEvaluator.hasAccess(actor, "DEPT_EMPLOYEE_MANAGE", target);
+        if (!allowed) {
+            throw new AccessDeniedException("Insufficient authorization to manage workflow definition");
+        }
+    }
     private WorkflowDefinition requireDefinition(UUID tenantId, UUID definitionId) {
         return definitionRepo.findByIdAndTenantId(definitionId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
