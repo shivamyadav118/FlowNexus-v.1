@@ -13,6 +13,7 @@ import com.flownexus.modules.notifications.application.NotificationService;
 import com.flownexus.modules.organization.application.OrganizationStructureService;
 import com.flownexus.modules.organization.domain.Department;
 import com.flownexus.modules.organization.domain.DepartmentStatus;
+import com.flownexus.modules.organization.domain.Team;
 import com.flownexus.modules.platform.application.PlatformOrganizationService;
 import com.flownexus.modules.platform.application.SupportAccessService;
 import com.flownexus.modules.platform.domain.Organization;
@@ -20,21 +21,31 @@ import com.flownexus.modules.platform.domain.OrganizationStatus;
 import com.flownexus.modules.platform.domain.SupportAccessStatus;
 import com.flownexus.modules.sla.application.SlaService;
 import com.flownexus.modules.sla.domain.SlaStatus;
+import com.flownexus.modules.workflowdefinition.application.WorkflowDefinitionService;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowDefinition;
+import com.flownexus.modules.workflowdefinition.domain.WorkflowPhase;
 import com.flownexus.modules.workflowruntime.application.WorkflowRuntimeService;
 import com.flownexus.modules.workflowruntime.domain.InstanceStatus;
 import com.flownexus.modules.workflowruntime.domain.TaskStatus;
 import com.flownexus.modules.workflowruntime.domain.WorkflowInstance;
 import com.flownexus.modules.workflowruntime.domain.WorkflowTask;
+import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.security.RoleConstants;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true)
@@ -44,6 +55,7 @@ public class DashboardService {
     private final SupportAccessService supportAccessService;
     private final IdentityUserService identityUserService;
     private final OrganizationStructureService orgStructureService;
+    private final WorkflowDefinitionService workflowDefinitionService;
     private final WorkflowRuntimeService runtimeService;
     private final SlaService slaService;
     private final NotificationService notificationService;
@@ -54,6 +66,7 @@ public class DashboardService {
                             SupportAccessService supportAccessService,
                             IdentityUserService identityUserService,
                             OrganizationStructureService orgStructureService,
+                            WorkflowDefinitionService workflowDefinitionService,
                             WorkflowRuntimeService runtimeService,
                             SlaService slaService,
                             NotificationService notificationService,
@@ -63,6 +76,7 @@ public class DashboardService {
         this.supportAccessService = supportAccessService;
         this.identityUserService = identityUserService;
         this.orgStructureService = orgStructureService;
+        this.workflowDefinitionService = workflowDefinitionService;
         this.runtimeService = runtimeService;
         this.slaService = slaService;
         this.notificationService = notificationService;
@@ -278,6 +292,267 @@ public class DashboardService {
         result.put("users", usersMap);
         result.put("workflows", workflowsMap);
         result.put("departments", departmentsSummary);
+        return result;
+    }
+
+    /**
+     * Department Portal data: teams, department employees with their active/completed task counts,
+     * remaining workload tasks, and associated workflows.
+     */
+    public Map<String, Object> getDepartmentPortal(UUID tenantId, UUID actorId, Set<String> actorRoles, UUID departmentId) {
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (!isOrgAdmin) {
+            List<UUID> authorized = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (!authorized.contains(departmentId)) {
+                throw new AccessDeniedException("You do not have access to this department portal.");
+            }
+        }
+
+        Department dept = orgStructureService.getDepartment(tenantId, departmentId);
+        List<Team> teams = orgStructureService.listActiveTeamsByDepartment(tenantId, departmentId);
+
+        List<TenantUser> allUsers = identityUserService.listByTenantId(tenantId);
+        Map<UUID, String> userNames = allUsers.stream()
+                .collect(Collectors.toMap(TenantUser::getId, TenantUser::getDisplayName, (a, b) -> a));
+        List<TenantUser> deptEmployees = allUsers.stream()
+                .filter(u -> departmentId.equals(u.getPrimaryDepartmentId()))
+                .toList();
+
+        List<WorkflowTask> deptTasks = runtimeService.listAllTasksForTelemetry(tenantId).stream()
+                .filter(t -> departmentId.equals(t.getTargetDepartmentId()))
+                .toList();
+
+        long queued = deptTasks.stream().filter(t -> t.getStatus() == TaskStatus.QUEUED).count();
+        long claimed = deptTasks.stream().filter(t -> t.getStatus() == TaskStatus.CLAIMED).count();
+        long sentBack = deptTasks.stream().filter(t -> t.getStatus() == TaskStatus.SENT_BACK).count();
+        long completed = deptTasks.stream().filter(t -> t.getStatus() == TaskStatus.COMPLETED).count();
+        long rejected = deptTasks.stream().filter(t -> t.getStatus() == TaskStatus.REJECTED).count();
+
+        List<Map<String, Object>> employeeRows = deptEmployees.stream().map(emp -> {
+            List<WorkflowTask> empTasks = deptTasks.stream()
+                    .filter(t -> emp.getId().equals(t.getAssigneeId()))
+                    .toList();
+            long empOpen = empTasks.stream()
+                    .filter(t -> t.getStatus() == TaskStatus.CLAIMED || t.getStatus() == TaskStatus.QUEUED || t.getStatus() == TaskStatus.SENT_BACK)
+                    .count();
+            long empDone = empTasks.stream().filter(t -> t.getStatus() == TaskStatus.COMPLETED).count();
+            WorkflowTask currentTask = empTasks.stream()
+                    .filter(t -> t.getStatus() == TaskStatus.CLAIMED)
+                    .findFirst()
+                    .orElse(null);
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", emp.getId());
+            m.put("userCode", emp.getUserCode());
+            m.put("displayName", emp.getDisplayName());
+            m.put("email", emp.getNormalizedEmail());
+            m.put("status", emp.getStatus().name());
+            m.put("teamId", emp.getPrimaryTeamId());
+            m.put("designationId", emp.getDesignationId());
+            m.put("openTasksCount", empOpen);
+            m.put("completedTasksCount", empDone);
+            m.put("currentTaskStatus", currentTask != null ? currentTask.getStatus().name() : null);
+            m.put("currentInstanceId", currentTask != null ? currentTask.getInstanceId() : null);
+            return m;
+        }).toList();
+
+        List<Map<String, Object>> taskRows = deptTasks.stream().map(t -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("instanceId", t.getInstanceId());
+            m.put("status", t.getStatus().name());
+            m.put("targetRoleCode", t.getTargetRoleCode());
+            m.put("assigneeId", t.getAssigneeId());
+            m.put("assigneeName", t.getAssigneeId() != null ? userNames.getOrDefault(t.getAssigneeId(), "Assigned") : null);
+            m.put("createdAt", t.getCreatedAt());
+            m.put("claimedAt", t.getClaimedAt());
+            m.put("completedAt", t.getCompletedAt());
+            return m;
+        }).toList();
+
+        List<WorkflowDefinition> allWorkflows = workflowDefinitionService.listByTenant(tenantId);
+        List<Map<String, Object>> deptWorkflows = allWorkflows.stream().filter(wf -> {
+            if (departmentId.equals(wf.getDepartmentId())) {
+                return true;
+            }
+            if (wf.getCurrentPublishedVersionId() != null) {
+                List<WorkflowPhase> phases = workflowDefinitionService.listPhases(tenantId, wf.getCurrentPublishedVersionId());
+                return phases.stream().anyMatch(p -> departmentId.equals(p.getTargetDepartmentId()));
+            }
+            return false;
+        }).map(wf -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", wf.getId());
+            m.put("name", wf.getName());
+            m.put("description", wf.getDescription());
+            m.put("status", wf.getStatus().name());
+            m.put("departmentId", wf.getDepartmentId());
+            m.put("currentPublishedVersionId", wf.getCurrentPublishedVersionId());
+            m.put("createdAt", wf.getCreatedAt());
+            return m;
+        }).toList();
+
+        Map<String, Object> deptMap = new LinkedHashMap<>();
+        deptMap.put("id", dept.getId());
+        deptMap.put("name", dept.getName());
+        deptMap.put("status", dept.getStatus().name());
+        deptMap.put("createdAt", dept.getCreatedAt());
+        deptMap.put("updatedAt", dept.getUpdatedAt());
+
+        List<Map<String, Object>> teamRows = teams.stream().map(t -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("name", t.getName());
+            m.put("status", t.getStatus().name());
+            return m;
+        }).toList();
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalEmployees", deptEmployees.size());
+        summary.put("activeEmployees", deptEmployees.stream().filter(u -> u.getStatus() == TenantUserStatus.ACTIVE).count());
+        summary.put("totalTasks", deptTasks.size());
+        summary.put("queuedTasks", queued);
+        summary.put("claimedTasks", claimed);
+        summary.put("sentBackTasks", sentBack);
+        summary.put("remainingTasks", queued + claimed + sentBack);
+        summary.put("completedTasks", completed);
+        summary.put("rejectedTasks", rejected);
+        summary.put("workflowsCount", deptWorkflows.size());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("department", deptMap);
+        result.put("teams", teamRows);
+        result.put("summary", summary);
+        result.put("employees", employeeRows);
+        result.put("tasks", taskRows);
+        result.put("workflows", deptWorkflows);
+        return result;
+    }
+
+    /**
+     * Employee Detail & Performance Portal: real workflow counts, active/completed tasks,
+     * average completion time, and tracked 30-day activity/attendance days from audit telemetry.
+     */
+    public Map<String, Object> getEmployeePortal(UUID tenantId, UUID actorId, Set<String> actorRoles, UUID employeeId) {
+        TenantUser emp = identityUserService.findByIdAndTenantId(employeeId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found in organization"));
+
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        if (!isOrgAdmin && !actorId.equals(employeeId)) {
+            List<UUID> authorized = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+            if (emp.getPrimaryDepartmentId() == null || !authorized.contains(emp.getPrimaryDepartmentId())) {
+                throw new AccessDeniedException("You do not have access to this employee's portal.");
+            }
+        }
+
+        List<WorkflowInstance> allInstances = runtimeService.listAllInstancesForTelemetry(tenantId);
+        List<WorkflowInstance> requestedInstances = allInstances.stream()
+                .filter(i -> employeeId.equals(i.getRequesterId()))
+                .toList();
+
+        List<WorkflowTask> assignedTasks = runtimeService.listAllTasksForTelemetry(tenantId).stream()
+                .filter(t -> employeeId.equals(t.getAssigneeId()))
+                .toList();
+
+        List<WorkflowTask> activeTasks = assignedTasks.stream()
+                .filter(t -> t.getStatus() == TaskStatus.CLAIMED || t.getStatus() == TaskStatus.QUEUED || t.getStatus() == TaskStatus.SENT_BACK)
+                .toList();
+        List<WorkflowTask> completedTasks = assignedTasks.stream()
+                .filter(t -> t.getStatus() == TaskStatus.COMPLETED)
+                .toList();
+        long rejectedTasksCount = assignedTasks.stream()
+                .filter(t -> t.getStatus() == TaskStatus.REJECTED)
+                .count();
+
+        List<Long> completionDurationsMin = completedTasks.stream()
+                .filter(t -> t.getClaimedAt() != null && t.getCompletedAt() != null)
+                .map(t -> Math.max(0L, ChronoUnit.MINUTES.between(t.getClaimedAt(), t.getCompletedAt())))
+                .toList();
+        Double avgCompletionMinutes = completionDurationsMin.isEmpty()
+                ? null
+                : completionDurationsMin.stream().mapToLong(Long::longValue).average().orElse(0.0);
+
+        Instant now = Instant.now();
+        Instant thirtyDaysAgo = now.minus(30, ChronoUnit.DAYS);
+        List<AuditEvent> employeeEvents = auditService.findTenantEvents(tenantId).stream()
+                .filter(e -> employeeId.equals(e.getActorId()))
+                .toList();
+        long activeDaysLast30 = employeeEvents.stream()
+                .map(AuditEvent::getOccurredAt)
+                .filter(Objects::nonNull)
+                .filter(ts -> !ts.isBefore(thirtyDaysAgo))
+                .map(ts -> LocalDate.ofInstant(ts, ZoneOffset.UTC))
+                .distinct()
+                .count();
+        Instant lastActiveAt = employeeEvents.stream()
+                .map(AuditEvent::getOccurredAt)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+
+        Map<String, Object> empMap = new LinkedHashMap<>();
+        empMap.put("id", emp.getId());
+        empMap.put("userCode", emp.getUserCode());
+        empMap.put("displayName", emp.getDisplayName());
+        empMap.put("email", emp.getNormalizedEmail());
+        empMap.put("status", emp.getStatus().name());
+        empMap.put("primaryDepartmentId", emp.getPrimaryDepartmentId());
+        empMap.put("primaryTeamId", emp.getPrimaryTeamId());
+        empMap.put("designationId", emp.getDesignationId());
+        empMap.put("emailVerified", emp.isEmailVerified());
+        empMap.put("createdAt", emp.getCreatedAt());
+        empMap.put("updatedAt", emp.getUpdatedAt());
+
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("workflowsRequested", requestedInstances.size());
+        metrics.put("workflowsCompleted", requestedInstances.stream().filter(i -> i.getStatus() == InstanceStatus.COMPLETED).count());
+        metrics.put("workflowsInProgress", requestedInstances.stream().filter(i -> i.getStatus() == InstanceStatus.IN_PROGRESS || i.getStatus() == InstanceStatus.SENT_BACK).count());
+        metrics.put("tasksAssignedTotal", assignedTasks.size());
+        metrics.put("tasksActive", activeTasks.size());
+        metrics.put("tasksCompleted", completedTasks.size());
+        metrics.put("tasksRejected", rejectedTasksCount);
+        metrics.put("avgCompletionMinutes", avgCompletionMinutes);
+        metrics.put("activeDaysLast30", activeDaysLast30);
+        metrics.put("lastActiveAt", lastActiveAt);
+        metrics.put("totalTrackedEvents", employeeEvents.size());
+
+        List<Map<String, Object>> currentTaskRows = activeTasks.stream().map(t -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("instanceId", t.getInstanceId());
+            m.put("targetDepartmentId", t.getTargetDepartmentId());
+            m.put("targetRoleCode", t.getTargetRoleCode());
+            m.put("status", t.getStatus().name());
+            m.put("claimedAt", t.getClaimedAt());
+            m.put("createdAt", t.getCreatedAt());
+            return m;
+        }).toList();
+
+        List<Map<String, Object>> recentCompletedRows = completedTasks.stream().limit(10).map(t -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("instanceId", t.getInstanceId());
+            m.put("status", t.getStatus().name());
+            m.put("claimedAt", t.getClaimedAt());
+            m.put("completedAt", t.getCompletedAt());
+            return m;
+        }).toList();
+
+        List<Map<String, Object>> recentActivityRows = employeeEvents.stream().limit(15).map(e -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", e.getId());
+            m.put("action", e.getAction());
+            m.put("entityType", e.getEntityType());
+            m.put("occurredAt", e.getOccurredAt());
+            return m;
+        }).toList();
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("employee", empMap);
+        result.put("metrics", metrics);
+        result.put("currentTasks", currentTaskRows);
+        result.put("recentCompletedTasks", recentCompletedRows);
+        result.put("recentActivity", recentActivityRows);
         return result;
     }
 }

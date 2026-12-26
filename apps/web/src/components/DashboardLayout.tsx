@@ -39,7 +39,7 @@ export function DashboardLayout({
   };
 
   const handleLogout = async () => {
-    const targetLogin = session?.scope === 'PLATFORM' ? '/platform/login' : '/login';
+    const targetLogin = session?.scope === 'PLATFORM' ? '/platform-login' : '/login';
     setLoggingOut(true);
     try {
       await logout();

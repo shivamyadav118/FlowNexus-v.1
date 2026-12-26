@@ -2,7 +2,9 @@ package com.flownexus.modules.workflowruntime.infrastructure;
 
 import com.flownexus.modules.workflowruntime.domain.InstanceStatus;
 import com.flownexus.modules.workflowruntime.domain.WorkflowInstance;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -15,6 +17,10 @@ import java.util.UUID;
 public interface WorkflowInstanceRepository extends JpaRepository<WorkflowInstance, UUID> {
 
         Optional<WorkflowInstance> findByIdAndTenantId(UUID id, UUID tenantId);
+
+        @Lock(LockModeType.PESSIMISTIC_WRITE)
+        @Query("SELECT i FROM WorkflowInstance i WHERE i.id = :id AND i.tenantId = :tenantId")
+        Optional<WorkflowInstance> findByIdAndTenantIdForUpdate(@Param("id") UUID id, @Param("tenantId") UUID tenantId);
 
         Optional<WorkflowInstance> findByTenantIdAndRequesterIdAndIdempotencyKey(
                         UUID tenantId, UUID requesterId, String idempotencyKey);

@@ -169,20 +169,43 @@ public class WorkflowRuntimeService {
     public List<WorkflowTask> listQueuedTasks(UUID tenantId, UUID actorId, Set<String> actorRoles,
                                             UUID departmentId, String roleCode) {
         boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
-        UUID effectiveDeptId = departmentId;
-        if (!isOrgAdmin) {
-            List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
-            if (departmentId != null && !authorizedDepts.contains(departmentId)) {
-                throw new AccessDeniedException("Cannot query queued tasks for another department.");
-            }
-            if (effectiveDeptId == null) {
-                if (authorizedDepts.isEmpty()) {
-                    return List.of();
-                }
-                effectiveDeptId = authorizedDepts.get(0);
-            }
+        boolean isDeptManager = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_DEPT_MANAGER);
+        List<UUID> authorizedDepts = isOrgAdmin
+                ? List.of()
+                : identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+
+        if (!isOrgAdmin && departmentId != null && !authorizedDepts.contains(departmentId)) {
+            throw new AccessDeniedException("Cannot query queued tasks for another department.");
         }
-        return listQueuedTasks(tenantId, effectiveDeptId, roleCode);
+        if (!isOrgAdmin && departmentId == null && authorizedDepts.isEmpty()) {
+            return List.of();
+        }
+
+        return taskRepo.findAllByTenantIdAndStatus(tenantId, TaskStatus.QUEUED).stream()
+                .filter(t -> {
+                    if (departmentId != null) {
+                        return departmentId.equals(t.getTargetDepartmentId());
+                    }
+                    if (!isOrgAdmin) {
+                        return t.getTargetDepartmentId() == null || authorizedDepts.contains(t.getTargetDepartmentId());
+                    }
+                    return true;
+                })
+                .filter(t -> roleCode == null || roleCode.isBlank() || roleCode.equals(t.getTargetRoleCode()))
+                .filter(t -> {
+                    if (isOrgAdmin || isDeptManager || t.getTargetRoleCode() == null || t.getTargetRoleCode().isBlank()) {
+                        return true;
+                    }
+                    if (actorRoles == null || !actorRoles.contains(t.getTargetRoleCode())) {
+                        return false;
+                    }
+                    if (t.getTargetDepartmentId() != null) {
+                        return identityUserService.hasActiveRoleInDepartmentOrOrg(
+                                tenantId, actorId, t.getTargetRoleCode(), t.getTargetDepartmentId());
+                    }
+                    return true;
+                })
+                .toList();
     }
 
     public WorkflowTask claimTask(UUID tenantId, UUID organizationId, UUID taskId,
@@ -228,11 +251,14 @@ public class WorkflowRuntimeService {
         WorkflowTask task = taskRepo.findByIdAndTenantId(taskId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("WorkflowTask not found: " + taskId));
 
-        if (!isOrgAdmin && task.getTargetDepartmentId() != null) {
+        if (!isOrgAdmin) {
             List<UUID> authorizedDepts = identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
-            if (!authorizedDepts.contains(task.getTargetDepartmentId())) {
+            if (task.getTargetDepartmentId() == null || !authorizedDepts.contains(task.getTargetDepartmentId())) {
                 throw new AccessDeniedException("Dept Manager can only reassign tasks in their own department.");
             }
+        }
+        if (!task.isOpen()) {
+            throw new IllegalStateException("Only open tasks can be reassigned.");
         }
 
         // Verify new assignee belongs to the same tenant
@@ -276,7 +302,8 @@ public class WorkflowRuntimeService {
 
     public WorkflowInstance approveTask(UUID tenantId, UUID organizationId, UUID instanceId,
                                         UUID taskId, UUID actorId, Set<String> actorRoles, String comment) {
-        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        WorkflowInstance instance = instanceRepo.findByIdAndTenantIdForUpdate(instanceId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowInstance not found: " + instanceId));
         if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
             throw new IllegalStateException("Instance is not IN_PROGRESS.");
         }
@@ -292,7 +319,7 @@ public class WorkflowRuntimeService {
 
         List<WorkflowPhase> phases = definitionService.listPhases(tenantId, instance.getWorkflowVersionId());
 
-        // Parallel branch handling (ALL join)
+        // Parallel branch handling (ALL vs ANY_ONE join — WF-DEC-02 APPROVED)
         if (task.getBranchId() != null) {
             WorkflowParallelBranch branch = branchRepo
                     .findByInstanceIdAndBranchIdAndTenantId(instanceId, task.getBranchId(), tenantId)
@@ -300,15 +327,46 @@ public class WorkflowRuntimeService {
             branch.markCompleted();
             branchRepo.save(branch);
 
-            long remainingOpen = branchRepo.countByInstanceIdAndSplitPhaseIdAndTenantIdAndStatus(
-                    instanceId, branch.getSplitPhaseId(), tenantId, BranchStatus.OPEN);
-            if (remainingOpen > 0) {
-                auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
-                        "WORKFLOW_TASK", task.getId().toString(), "APPROVE", "API", comment);
-                return instanceRepo.save(instance);
+            boolean anyOneRule = phases.stream()
+                    .filter(p -> p.getId().equals(branch.getSplitPhaseId())
+                            || (branch.getJoinPhaseId() != null && p.getId().equals(branch.getJoinPhaseId())))
+                    .anyMatch(p -> "ANY_ONE".equalsIgnoreCase(p.getApprovalRule()));
+
+            if (anyOneRule) {
+                List<WorkflowParallelBranch> allSplitBranches = branchRepo
+                        .findAllByInstanceIdAndSplitPhaseIdAndTenantId(instanceId, branch.getSplitPhaseId(), tenantId);
+                java.util.Set<String> cancelledBranchIds = new java.util.HashSet<>();
+                for (WorkflowParallelBranch sb : allSplitBranches) {
+                    if (!sb.getBranchId().equals(branch.getBranchId()) && sb.getStatus() == BranchStatus.OPEN) {
+                        sb.cancel();
+                        branchRepo.save(sb);
+                        cancelledBranchIds.add(sb.getBranchId());
+                    }
+                }
+                if (!cancelledBranchIds.isEmpty()) {
+                    for (WorkflowTask openTask : taskRepo.findAllByInstanceIdAndTenantId(instanceId, tenantId)) {
+                        if (openTask.isOpen() && openTask.getBranchId() != null
+                                && cancelledBranchIds.contains(openTask.getBranchId())) {
+                            openTask.cancel();
+                            taskRepo.save(openTask);
+                            slaService.completeTaskSla(tenantId, openTask.getId());
+                            historyRepo.save(new WorkflowInstanceHistory(
+                                    tenantId, instance.getId(), openTask.getId(), actorId,
+                                    "AUTO_CANCELLED_ANY_ONE", "Cancelled after first approval in ANY_ONE stage"));
+                        }
+                    }
+                }
+            } else {
+                long remainingOpen = branchRepo.countByInstanceIdAndSplitPhaseIdAndTenantIdAndStatus(
+                        instanceId, branch.getSplitPhaseId(), tenantId, BranchStatus.OPEN);
+                if (remainingOpen > 0) {
+                    auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
+                            "WORKFLOW_TASK", task.getId().toString(), "APPROVE", "API", comment);
+                    return instanceRepo.save(instance);
+                }
             }
 
-            // ALL branches complete -> advance past JOIN phase
+            // Stage complete -> advance past JOIN phase
             UUID pivotId = branch.getJoinPhaseId() != null ? branch.getJoinPhaseId() : task.getPhaseId();
             Optional<WorkflowPhase> afterJoin = findNextSequentialPhase(tenantId, phases, pivotId);
             if (afterJoin.isPresent()) {
@@ -350,7 +408,8 @@ public class WorkflowRuntimeService {
     public WorkflowInstance rejectTask(UUID tenantId, UUID organizationId, UUID instanceId,
                                        UUID taskId, UUID actorId, Set<String> actorRoles,
                                        String reasonCode, String explanation) {
-        WorkflowInstance instance = requireInstance(tenantId, instanceId);
+        WorkflowInstance instance = instanceRepo.findByIdAndTenantIdForUpdate(instanceId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowInstance not found: " + instanceId));
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
         verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, false);
         String actorRole = primaryRole(actorRoles);
@@ -689,9 +748,11 @@ public class WorkflowRuntimeService {
                     String branchId = "branch-" + (idx++);
                     branchRepo.save(new WorkflowParallelBranch(
                             tenantId, instance.getId(), phase.getId(), joinPhaseId, branchId, bp.getId()));
-                    taskRepo.save(new WorkflowTask(
+                    WorkflowTask created = taskRepo.save(new WorkflowTask(
                             tenantId, instance.getId(), bp.getId(),
                             bp.getTargetDepartmentId(), bp.getTargetRoleCode(), branchId));
+                    slaService.startTaskSla(tenantId, instance.getOrganizationId(),
+                            instance.getId(), created.getId(), bp.getId(), Instant.now());
                 }
             }
             case END -> {
@@ -839,9 +900,15 @@ public class WorkflowRuntimeService {
                 throw new AccessDeniedException("User does not belong to the target department queue.");
             }
         }
-        if (task.getTargetRoleCode() != null && task.getTargetRoleCode().startsWith("ROLE_")) {
+        if (task.getTargetRoleCode() != null && !task.getTargetRoleCode().isBlank()) {
             if (actorRoles == null || !actorRoles.contains(task.getTargetRoleCode())) {
                 throw new AccessDeniedException("User does not hold the required queue role: " + task.getTargetRoleCode());
+            }
+            if (task.getTargetDepartmentId() != null
+                    && !identityUserService.hasActiveRoleInDepartmentOrOrg(
+                    tenantId, actorId, task.getTargetRoleCode(), task.getTargetDepartmentId())) {
+                throw new AccessDeniedException("User does not hold the required queue role in the target department: "
+                        + task.getTargetRoleCode());
             }
         }
     }

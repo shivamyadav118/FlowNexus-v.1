@@ -51,6 +51,12 @@ public class SlaService {
 
     public SlaTracker startTaskSla(UUID tenantId, UUID organizationId,
                                    UUID instanceId, UUID taskId, UUID phaseId, Instant startedAt) {
+        if (taskId != null) {
+            var existing = trackerRepo.findByTaskIdAndTenantId(taskId, tenantId);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+        }
         SlaPolicy policy = getPolicy(tenantId, organizationId);
         Instant dueAt = startedAt.plus(policy.getDefaultDueHours(), ChronoUnit.HOURS);
         Instant reminderAt = dueAt.minus(policy.getReminderBeforeHours(), ChronoUnit.HOURS);

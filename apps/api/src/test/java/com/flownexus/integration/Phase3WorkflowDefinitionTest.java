@@ -48,11 +48,13 @@ class Phase3WorkflowDefinitionTest {
     @Autowired OrganizationRepository organizationRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
     private UUID employeeId;
     private String employeeToken;
+    private String adminToken;
 
     // A second tenant to test isolation
     private UUID otherTenantId;
@@ -85,6 +87,18 @@ class Phase3WorkflowDefinitionTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         employeeToken = objectMapper.readTree(respA).get("accessToken").asText();
 
+        TenantUser adminA = new TenantUser(UUID.randomUUID(), tenantId, orgId, "admin-" + uniq + "@orga.local",
+                passwordEncoder.encode("EmpPass1!"), "Test Admin", TenantUserStatus.ACTIVE, now);
+        adminA.markEmailVerified(now);
+        tenantUserRepository.save(adminA);
+        identityUserService.assignRole(tenantId, adminA.getId(), RoleConstants.TENANT_ORG_ADMIN);
+        String loginAdmin = objectMapper.writeValueAsString(
+                Map.of("tenantId", tenantId.toString(), "userId", adminA.getUserCode(), "password", "EmpPass1!"));
+        String respAdmin = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON).content(loginAdmin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        adminToken = objectMapper.readTree(respAdmin).get("accessToken").asText();
+
         // ── Tenant B (isolation) ──────────────────────────────────────
         otherTenantId = UUID.randomUUID();
         otherOrgId    = UUID.randomUUID();
@@ -115,8 +129,15 @@ class Phase3WorkflowDefinitionTest {
                 "name", "Leave Approval Workflow",
                 "description", "Standard leave approval"));
 
-        String resp = mockMvc.perform(post("/api/workflows")
+        // WF-DEC-01 Option A: Regular employee cannot create draft by default
+        mockMvc.perform(post("/api/workflows")
                         .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+
+        // Org Admin can create draft
+        String resp = mockMvc.perform(post("/api/workflows")
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.name").value("Leave Approval Workflow"))
@@ -126,7 +147,7 @@ class Phase3WorkflowDefinitionTest {
         // Verify it shows up in the list
         UUID defId = UUID.fromString(objectMapper.readTree(resp).get("id").asText());
         mockMvc.perform(get("/api/workflows/" + defId)
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(defId.toString()));
     }
@@ -138,7 +159,7 @@ class Phase3WorkflowDefinitionTest {
     void publishFailsWithoutEndNode() throws Exception {
         // Create draft
         String createResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "No-End WF"))))
                 .andExpect(status().isCreated())
@@ -148,7 +169,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Get version
         String versionsResp = mockMvc.perform(get("/api/workflows/" + defId + "/versions")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         UUID versionId = UUID.fromString(
@@ -156,7 +177,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Add START node only (no END) → publish should fail
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", 1, "nodeType", "START", "name", "Start"))))
@@ -164,7 +185,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Attempt to publish — expect 409 (no END node — IllegalStateException → CONFLICT)
         mockMvc.perform(post("/api/workflows/" + defId + "/publish")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isConflict());
     }
 
@@ -177,14 +198,14 @@ class Phase3WorkflowDefinitionTest {
 
         // Attempt to edit draft metadata on a now-PUBLISHED definition → expect 409 (IllegalStateException → CONFLICT)
         mockMvc.perform(put("/api/workflows/" + defId + "/draft")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "Hacked Name"))))
                 .andExpect(status().isConflict());
 
         // Verify definition status is PUBLISHED
         mockMvc.perform(get("/api/workflows/" + defId)
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PUBLISHED"));
     }
@@ -198,7 +219,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Create new draft from published
         String newDraftResp = mockMvc.perform(post("/api/workflows/" + defId + "/new-draft")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("DRAFT"))
                 .andExpect(jsonPath("$.versionNumber").value(2))
@@ -206,7 +227,7 @@ class Phase3WorkflowDefinitionTest {
 
         // List all versions — should have 2: one PUBLISHED, one DRAFT
         String versionsResp = mockMvc.perform(get("/api/workflows/" + defId + "/versions")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
@@ -231,7 +252,7 @@ class Phase3WorkflowDefinitionTest {
     void tenantIsolation_cannotSeeOtherTenantWorkflows() throws Exception {
         // Tenant A creates a workflow
         String createResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "Secret Workflow A"))))
                 .andExpect(status().isCreated())
@@ -261,7 +282,7 @@ class Phase3WorkflowDefinitionTest {
     // ─────────────────────────────────────────────────────────────────────────
     private UUID createAndPublishWorkflow(String name) throws Exception {
         String createResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", name))))
                 .andExpect(status().isCreated())
@@ -269,14 +290,14 @@ class Phase3WorkflowDefinitionTest {
         UUID defId = UUID.fromString(objectMapper.readTree(createResp).get("id").asText());
 
         String versionsResp = mockMvc.perform(get("/api/workflows/" + defId + "/versions")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andReturn().getResponse().getContentAsString();
         UUID versionId = UUID.fromString(
                 objectMapper.readTree(versionsResp).get(0).get("id").asText());
 
         // Add START node
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", 1, "nodeType", "START", "name", "Start"))))
@@ -284,7 +305,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Add END node
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", 2, "nodeType", "END", "name", "End"))))
@@ -292,7 +313,7 @@ class Phase3WorkflowDefinitionTest {
 
         // Publish
         mockMvc.perform(post("/api/workflows/" + defId + "/publish")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PUBLISHED"));
 

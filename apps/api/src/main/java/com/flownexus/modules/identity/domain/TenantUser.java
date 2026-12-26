@@ -177,6 +177,13 @@ public class TenantUser {
         this.updatedAt = now;
     }
 
+    public void updateDisplayName(String displayName, Instant now) {
+        if (displayName != null && !displayName.isBlank()) {
+            this.displayName = displayName.trim();
+            this.updatedAt = now;
+        }
+    }
+
     public boolean isEmailVerified() { return emailVerified; }
     public Instant getEmailVerifiedAt() { return emailVerifiedAt; }
 

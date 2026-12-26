@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ROLES, useAuth } from './context/AuthContext';
 import { ActivateOrganizationPage } from './pages/ActivateOrganizationPage';
+import { AcceptInvitationPage } from './pages/AcceptInvitationPage';
 import { DeptManagerDashboard } from './pages/DeptManagerDashboard';
 import { EmployeeDashboard } from './pages/EmployeeDashboard';
 import { LoginPage } from './pages/LoginPage';
@@ -21,8 +22,9 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/activate-organization" element={<ActivateOrganizationPage />} />
+      <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
       <Route path="/verify-email" element={<VerifyEmailPage />} />
-      <Route path="/platform/login" element={<PlatformLoginPage />} />
+      <Route path="/platform-login" element={<PlatformLoginPage />} />
 
       <Route
         path="/platform/dashboard"

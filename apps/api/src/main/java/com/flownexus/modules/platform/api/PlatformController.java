@@ -111,7 +111,10 @@ public class PlatformController {
                         request.industry(),
                         request.country(),
                         request.timezone(),
-                        request.contactEmail()
+                        request.contactEmail(),
+                        request.adminEmail(),
+                        request.adminDisplayName(),
+                        request.invitationExpiryHours()
                 ),
                 actor
         );
@@ -172,7 +175,10 @@ public class PlatformController {
             @Size(max = 120) String industry,
             @Size(max = 100) String country,
             @Size(max = 64) String timezone,
-            @Email @Size(max = 255) String contactEmail
+            @Email @Size(max = 255) String contactEmail,
+            @Email @Size(max = 255) String adminEmail,
+            @Size(max = 200) String adminDisplayName,
+            @Min(1) @Max(720) Integer invitationExpiryHours
     ) {}
 
     public record ReasonRequest(String reason) {}
@@ -283,6 +289,9 @@ public class PlatformController {
             String contactEmail,
             String status,
             int invitationExpiryHours,
+            String adminEmail,
+            String adminDisplayName,
+            String adminUserCode,
             Instant activatedAt,
             Instant createdAt,
             Instant updatedAt,
@@ -302,6 +311,9 @@ public class PlatformController {
                     org.getContactEmail(),
                     org.getStatus().name(),
                     detail.invitationExpiryHours(),
+                    detail.adminEmail(),
+                    detail.adminDisplayName(),
+                    detail.adminUserCode(),
                     org.getActivatedAt(),
                     org.getCreatedAt(),
                     org.getUpdatedAt(),

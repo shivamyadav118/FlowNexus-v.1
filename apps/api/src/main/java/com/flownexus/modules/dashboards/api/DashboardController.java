@@ -53,4 +53,22 @@ public class DashboardController {
             @AuthenticationPrincipal AuthenticatedPrincipal principal) {
         return ResponseEntity.ok(service.getEmployeeSummary(principal.tenantId(), principal.actorId()));
     }
+
+    @GetMapping("/api/dashboard/departments/{departmentId}/portal")
+    @PreAuthorize("hasAuthority('SCOPE_TENANT') and (hasAuthority('ROLE_TENANT_ORG_ADMIN') or hasAuthority('ROLE_TENANT_DEPT_MANAGER'))")
+    public ResponseEntity<Map<String, Object>> departmentPortal(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID departmentId) {
+        return ResponseEntity.ok(service.getDepartmentPortal(
+                principal.tenantId(), principal.actorId(), principal.roles(), departmentId));
+    }
+
+    @GetMapping("/api/dashboard/employees/{employeeId}/portal")
+    @PreAuthorize("hasAuthority('SCOPE_TENANT') and (hasAuthority('ROLE_TENANT_ORG_ADMIN') or hasAuthority('ROLE_TENANT_DEPT_MANAGER'))")
+    public ResponseEntity<Map<String, Object>> employeePortal(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID employeeId) {
+        return ResponseEntity.ok(service.getEmployeePortal(
+                principal.tenantId(), principal.actorId(), principal.roles(), employeeId));
+    }
 }

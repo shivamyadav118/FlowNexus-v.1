@@ -89,21 +89,21 @@ class Phase7SuspensionSupportDashboardsTest {
 
         // Publish a workflow
         String defResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + orgAdminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "P7 WF"))))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         publishedDefId = UUID.fromString(objectMapper.readTree(defResp).get("id").asText());
         UUID verId = UUID.fromString(objectMapper.readTree(
                 mockMvc.perform(get("/api/workflows/" + publishedDefId + "/versions")
-                                .header("Authorization", "Bearer " + employeeToken))
+                                .header("Authorization", "Bearer " + orgAdminToken))
                         .andReturn().getResponse().getContentAsString()).get(0).get("id").asText());
 
         addPhase(publishedDefId, verId, 1, "START", "Start");
         addPhase(publishedDefId, verId, 2, "APPROVAL", "Approval");
         addPhase(publishedDefId, verId, 3, "END", "End");
         mockMvc.perform(post("/api/workflows/" + publishedDefId + "/publish")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + orgAdminToken))
                 .andExpect(status().isOk());
     }
 
@@ -273,7 +273,7 @@ class Phase7SuspensionSupportDashboardsTest {
 
     private void addPhase(UUID defId, UUID versionId, int order, String nodeType, String name) throws Exception {
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + orgAdminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", order, "nodeType", nodeType, "name", name))))

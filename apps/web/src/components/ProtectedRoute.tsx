@@ -22,7 +22,7 @@ export function ProtectedRoute({ requiredScope, requiredRole, children }: Protec
   }
 
   if (!isAuthenticated) {
-    const loginPath = requiredScope === 'PLATFORM' ? '/platform/login' : '/login';
+    const loginPath = requiredScope === 'PLATFORM' ? '/platform-login' : '/login';
     return <Navigate to={loginPath} replace state={{ from: location }} />;
   }
 

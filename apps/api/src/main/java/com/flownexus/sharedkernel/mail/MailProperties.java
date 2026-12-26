@@ -10,6 +10,7 @@ public class MailProperties {
     private String resetUrlBase = "http://localhost:5173/reset-password";
     private String orgActivationUrlBase = "http://localhost:5173/activate-organization";
     private String verifyEmailUrlBase = "http://localhost:5173/verify-email";
+    private String invitationUrlBase = "http://localhost:5173/accept-invitation";
 
     public String getFrom() {
         return from;
@@ -49,5 +50,13 @@ public class MailProperties {
 
     public void setVerifyEmailUrlBase(String verifyEmailUrlBase) {
         this.verifyEmailUrlBase = verifyEmailUrlBase;
+    }
+
+    public String getInvitationUrlBase() {
+        return invitationUrlBase;
+    }
+
+    public void setInvitationUrlBase(String invitationUrlBase) {
+        this.invitationUrlBase = invitationUrlBase;
     }
 }

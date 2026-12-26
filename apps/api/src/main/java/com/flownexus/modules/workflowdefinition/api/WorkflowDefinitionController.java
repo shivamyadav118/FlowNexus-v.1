@@ -1,6 +1,7 @@
 package com.flownexus.modules.workflowdefinition.api;
 
 import com.flownexus.modules.workflowdefinition.application.WorkflowDefinitionService;
+import com.flownexus.modules.workflowdefinition.application.WorkflowGraphValidator;
 import com.flownexus.modules.workflowdefinition.domain.*;
 import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
 import org.springframework.http.HttpStatus;
@@ -13,14 +14,10 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * WorkflowDefinitionController — REST surface for workflow authoring.
- *
+ * WorkflowDefinitionController — REST surface for LLD-04 Workflow Designer & Publisher.
  * All tenant_id values are derived from the JWT principal — never from client input.
- * Access control at this layer:
- *   - Any authenticated TENANT user can create a draft and list workflows.
- *   - Edit / publish / archive / new-draft require TENANT scope (fine-grained
- *     creator/manager checks are enforced in the service layer for Phase 3 simplicity;
- *     full RBAC guard layer will be added in Phase 7 when dashboards are wired).
+ * Fine-grained independent permissions (WORKFLOW_DRAFT_CREATE, WORKFLOW_DRAFT_EDIT,
+ * WORKFLOW_VALIDATE, WORKFLOW_PUBLISH, WORKFLOW_ARCHIVE) are enforced in WorkflowDefinitionService.
  */
 @RestController
 @RequestMapping("/api/workflows")
@@ -33,7 +30,6 @@ public class WorkflowDefinitionController {
         this.service = service;
     }
 
-    // POST /api/workflows — create draft
     @PostMapping
     public ResponseEntity<WorkflowDefinition> createDraft(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -44,11 +40,11 @@ public class WorkflowDefinitionController {
                 req.departmentId(),
                 req.name(),
                 req.description(),
+                req.category(),
                 principal);
         return ResponseEntity.status(HttpStatus.CREATED).body(def);
     }
 
-    // GET /api/workflows — list all (optionally filter by status)
     @GetMapping
     public ResponseEntity<List<WorkflowDefinition>> list(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -60,7 +56,6 @@ public class WorkflowDefinitionController {
         return ResponseEntity.ok(service.listByTenant(principal.tenantId()));
     }
 
-    // GET /api/workflows/{id}
     @GetMapping("/{id}")
     public ResponseEntity<WorkflowDefinition> get(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -68,7 +63,6 @@ public class WorkflowDefinitionController {
         return ResponseEntity.ok(service.getDefinition(principal.tenantId(), id));
     }
 
-    // GET /api/workflows/{id}/versions
     @GetMapping("/{id}/versions")
     public ResponseEntity<List<WorkflowVersion>> listVersions(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -76,7 +70,6 @@ public class WorkflowDefinitionController {
         return ResponseEntity.ok(service.listVersions(principal.tenantId(), id));
     }
 
-    // GET /api/workflows/{id}/versions/{versionId}
     @GetMapping("/{id}/versions/{versionId}")
     public ResponseEntity<WorkflowVersion> getVersion(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -85,17 +78,24 @@ public class WorkflowDefinitionController {
         return ResponseEntity.ok(service.getVersion(principal.tenantId(), id, versionId));
     }
 
-    // PUT /api/workflows/{id}/draft — edit draft metadata
     @PutMapping("/{id}/draft")
     public ResponseEntity<WorkflowDefinition> editDraft(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id,
             @RequestBody EditDraftRequest req) {
         return ResponseEntity.ok(
-                service.editDraft(principal.tenantId(), id, req.name(), req.description(), req.departmentId(), principal));
+                service.editDraft(principal.tenantId(), id, req.name(), req.description(),
+                        req.departmentId(), req.category(), principal));
     }
 
-    // POST /api/workflows/{id}/publish
+    @PostMapping("/{id}/versions/{versionId}/validate")
+    public ResponseEntity<WorkflowGraphValidator.ValidationReport> validateDraft(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId) {
+        return ResponseEntity.ok(service.validateDraft(principal.tenantId(), id, versionId, principal));
+    }
+
     @PostMapping("/{id}/publish")
     public ResponseEntity<WorkflowDefinition> publish(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -106,7 +106,6 @@ public class WorkflowDefinitionController {
                 service.validateAndPublish(principal.tenantId(), id, principal, defJson));
     }
 
-    // POST /api/workflows/{id}/archive
     @PostMapping("/{id}/archive")
     public ResponseEntity<WorkflowDefinition> archive(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -114,7 +113,6 @@ public class WorkflowDefinitionController {
         return ResponseEntity.ok(service.archive(principal.tenantId(), id, principal));
     }
 
-    // POST /api/workflows/{id}/new-draft
     @PostMapping("/{id}/new-draft")
     public ResponseEntity<WorkflowVersion> newDraftFromPublished(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -123,29 +121,73 @@ public class WorkflowDefinitionController {
                 .body(service.createNewDraftFromPublished(principal.tenantId(), id, principal));
     }
 
-    // POST /api/workflows/{id}/versions/{versionId}/phases — add a phase to a draft version
+    // ─── Phases CRUD & Reorder ───────────────────────────────────────────────
+
     @PostMapping("/{id}/versions/{versionId}/phases")
     public ResponseEntity<WorkflowPhase> addPhase(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id,
             @PathVariable UUID versionId,
-            @RequestBody AddPhaseRequest req) {
+            @RequestBody PhaseRequest req) {
         WorkflowPhase phase = service.addPhase(
-                principal.tenantId(), versionId, req.phaseOrder(), req.nodeType(),
-                req.name(), req.configJson(), req.targetDepartmentId(), req.targetRoleCode());
+                principal.tenantId(), id, versionId, req.phaseOrder(), req.nodeType(),
+                req.name(), req.description(), req.optionalStage() != null && req.optionalStage(),
+                req.approvalRule(), req.configJson(), req.targetDepartmentId(), req.targetRoleCode(), principal);
         return ResponseEntity.status(HttpStatus.CREATED).body(phase);
     }
 
-    // GET /api/workflows/{id}/versions/{versionId}/phases
+    @PutMapping("/{id}/versions/{versionId}/phases/{phaseId}")
+    public ResponseEntity<WorkflowPhase> updatePhase(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID phaseId,
+            @RequestBody PhaseRequest req) {
+        return ResponseEntity.ok(service.updatePhase(
+                principal.tenantId(), id, versionId, phaseId, req.phaseOrder(), req.nodeType(),
+                req.name(), req.description(), req.optionalStage() != null && req.optionalStage(),
+                req.approvalRule(), req.configJson(), req.targetDepartmentId(), req.targetRoleCode(), principal));
+    }
+
+    @DeleteMapping("/{id}/versions/{versionId}/phases/{phaseId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deletePhase(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID phaseId) {
+        service.deletePhase(principal.tenantId(), id, versionId, phaseId, principal);
+    }
+
+    @PutMapping("/{id}/versions/{versionId}/phases/reorder")
+    public ResponseEntity<List<WorkflowPhase>> reorderPhases(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @RequestBody ReorderPhasesRequest req) {
+        return ResponseEntity.ok(service.reorderPhases(
+                principal.tenantId(), id, versionId, req.orderedPhaseIds(), principal));
+    }
+
     @GetMapping("/{id}/versions/{versionId}/phases")
     public ResponseEntity<List<WorkflowPhase>> listPhases(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id,
             @PathVariable UUID versionId) {
+        service.getVersion(principal.tenantId(), id, versionId);
         return ResponseEntity.ok(service.listPhases(principal.tenantId(), versionId));
     }
 
-    // POST /api/workflows/{id}/versions/{versionId}/conditions
+    // ─── Conditions CRUD ─────────────────────────────────────────────────────
+
+    @GetMapping("/{id}/versions/{versionId}/conditions")
+    public ResponseEntity<List<WorkflowCondition>> listConditions(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId) {
+        return ResponseEntity.ok(service.listConditionsForVersion(principal.tenantId(), id, versionId));
+    }
+
     @PostMapping("/{id}/versions/{versionId}/conditions")
     public ResponseEntity<WorkflowCondition> addCondition(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
@@ -153,49 +195,131 @@ public class WorkflowDefinitionController {
             @PathVariable UUID versionId,
             @RequestBody AddConditionRequest req) {
         WorkflowCondition cond = service.addCondition(
-                principal.tenantId(), versionId, req.phaseId(),
-                req.expression(), req.truePhaseId(), req.falsePhaseId());
+                principal.tenantId(), id, versionId, req.phaseId(),
+                req.expression(), req.truePhaseId(), req.falsePhaseId(), principal);
         return ResponseEntity.status(HttpStatus.CREATED).body(cond);
     }
 
-    // POST /api/workflows/{id}/versions/{versionId}/fields
+    @PutMapping("/{id}/versions/{versionId}/conditions/{conditionId}")
+    public ResponseEntity<WorkflowCondition> updateCondition(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID conditionId,
+            @RequestBody UpdateConditionRequest req) {
+        return ResponseEntity.ok(service.updateCondition(
+                principal.tenantId(), id, versionId, conditionId,
+                req.expression(), req.truePhaseId(), req.falsePhaseId(), principal));
+    }
+
+    @DeleteMapping("/{id}/versions/{versionId}/conditions/{conditionId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteCondition(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID conditionId) {
+        service.deleteCondition(principal.tenantId(), id, versionId, conditionId, principal);
+    }
+
+    // ─── Form Fields CRUD & Reorder ──────────────────────────────────────────
+
     @PostMapping("/{id}/versions/{versionId}/fields")
     public ResponseEntity<WorkflowFormField> addFormField(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id,
             @PathVariable UUID versionId,
-            @RequestBody AddFormFieldRequest req) {
+            @RequestBody FormFieldRequest req) {
         WorkflowFormField field = service.addFormField(
-                principal.tenantId(), versionId, req.phaseId(),
+                principal.tenantId(), id, versionId, req.phaseId(),
                 req.fieldKey(), req.fieldType(), req.label(),
                 req.helpText(), req.required(), req.validationJson(),
-                req.optionsJson(), req.defaultValue(), req.fieldOrder());
+                req.optionsJson(), req.visibilityJson(), req.defaultValue(), req.fieldOrder(), principal);
         return ResponseEntity.status(HttpStatus.CREATED).body(field);
     }
 
-    // GET /api/workflows/{id}/versions/{versionId}/fields
+    @PutMapping("/{id}/versions/{versionId}/fields/{fieldId}")
+    public ResponseEntity<WorkflowFormField> updateFormField(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID fieldId,
+            @RequestBody FormFieldRequest req) {
+        return ResponseEntity.ok(service.updateFormField(
+                principal.tenantId(), id, versionId, fieldId, req.phaseId(),
+                req.fieldKey(), req.fieldType(), req.label(),
+                req.helpText(), req.required(), req.validationJson(),
+                req.optionsJson(), req.visibilityJson(), req.defaultValue(), req.fieldOrder(), principal));
+    }
+
+    @DeleteMapping("/{id}/versions/{versionId}/fields/{fieldId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteFormField(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @PathVariable UUID fieldId) {
+        service.deleteFormField(principal.tenantId(), id, versionId, fieldId, principal);
+    }
+
+    @PutMapping("/{id}/versions/{versionId}/fields/reorder")
+    public ResponseEntity<List<WorkflowFormField>> reorderFormFields(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @RequestBody ReorderFieldsRequest req) {
+        return ResponseEntity.ok(service.reorderFormFields(
+                principal.tenantId(), id, versionId, req.orderedFieldIds(), principal));
+    }
+
     @GetMapping("/{id}/versions/{versionId}/fields")
     public ResponseEntity<List<WorkflowFormField>> listFormFields(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable UUID id,
             @PathVariable UUID versionId) {
+        service.getVersion(principal.tenantId(), id, versionId);
         return ResponseEntity.ok(service.listFormFields(principal.tenantId(), versionId));
     }
 
     // ─── Request Records ─────────────────────────────────────────────────────
 
-    public record CreateDraftRequest(String name, String description, UUID departmentId) {}
+    public record CreateDraftRequest(String name, String description, UUID departmentId, String category) {}
 
-    public record EditDraftRequest(String name, String description, UUID departmentId) {}
+    public record EditDraftRequest(String name, String description, UUID departmentId, String category) {}
 
     public record PublishRequest(String definitionJson) {}
 
-    public record AddPhaseRequest(int phaseOrder, NodeType nodeType, String name,
-                                   String configJson, UUID targetDepartmentId, String targetRoleCode) {}
+    public record PhaseRequest(
+            int phaseOrder,
+            NodeType nodeType,
+            String name,
+            String description,
+            Boolean optionalStage,
+            String approvalRule,
+            String configJson,
+            UUID targetDepartmentId,
+            String targetRoleCode
+    ) {}
+
+    public record ReorderPhasesRequest(List<UUID> orderedPhaseIds) {}
 
     public record AddConditionRequest(UUID phaseId, String expression, UUID truePhaseId, UUID falsePhaseId) {}
 
-    public record AddFormFieldRequest(UUID phaseId, String fieldKey, FieldType fieldType, String label,
-                                      String helpText, boolean required, String validationJson,
-                                      String optionsJson, String defaultValue, int fieldOrder) {}
+    public record UpdateConditionRequest(String expression, UUID truePhaseId, UUID falsePhaseId) {}
+
+    public record FormFieldRequest(
+            UUID phaseId,
+            String fieldKey,
+            FieldType fieldType,
+            String label,
+            String helpText,
+            boolean required,
+            String validationJson,
+            String optionsJson,
+            String visibilityJson,
+            String defaultValue,
+            int fieldOrder
+    ) {}
+
+    public record ReorderFieldsRequest(List<UUID> orderedFieldIds) {}
 }

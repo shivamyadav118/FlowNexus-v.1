@@ -26,6 +26,7 @@ import com.flownexus.sharedkernel.security.ResourceTargetDescriptor;
 import com.flownexus.sharedkernel.security.RoleConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -63,6 +64,7 @@ public class InvitationService {
     private final AuthorizationEvaluator authorizationEvaluator;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
+    private final InvitationEmailSender invitationEmailSender;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public InvitationService(
@@ -78,6 +80,27 @@ public class InvitationService {
             AuthorizationEvaluator authorizationEvaluator,
             PasswordEncoder passwordEncoder,
             AuditService auditService) {
+        this(invitationRepository, departmentRepository, teamRepository, designationRepository,
+                designationHistoryRepository, identityUserService, membershipHistoryRepository,
+                settingsRepository, organizationStatusPort, authorizationEvaluator, passwordEncoder,
+                auditService, null);
+    }
+
+    @Autowired
+    public InvitationService(
+            InvitationRepository invitationRepository,
+            DepartmentRepository departmentRepository,
+            TeamRepository teamRepository,
+            DesignationRepository designationRepository,
+            EmployeeDesignationHistoryRepository designationHistoryRepository,
+            IdentityUserService identityUserService,
+            MembershipHistoryRepository membershipHistoryRepository,
+            OrganizationSettingsRepository settingsRepository,
+            OrganizationStatusPort organizationStatusPort,
+            AuthorizationEvaluator authorizationEvaluator,
+            PasswordEncoder passwordEncoder,
+            AuditService auditService,
+            @Autowired(required = false) InvitationEmailSender invitationEmailSender) {
         this.invitationRepository = invitationRepository;
         this.departmentRepository = departmentRepository;
         this.teamRepository = teamRepository;
@@ -90,6 +113,7 @@ public class InvitationService {
         this.authorizationEvaluator = authorizationEvaluator;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
+        this.invitationEmailSender = invitationEmailSender;
     }
 
     @Transactional
@@ -170,7 +194,10 @@ public class InvitationService {
         auditService.recordTenantEvent(tenantId, organizationId, actor.actorId(), primaryRole(actor),
                 "Invitation", invitation.getId().toString(), "INVITATION_SENT", "INVITATION_API", normalized);
 
-        return new InvitationResult(invitation.getId(), rawToken, invitation.getExpiresAt());
+        boolean emailDispatched = dispatchInvitationEmail(
+                tenantId, normalized, displayName.trim(), validRole.getCode(), rawToken, invitation.getExpiresAt());
+
+        return new InvitationResult(invitation.getId(), rawToken, invitation.getExpiresAt(), emailDispatched);
     }
 
     @Transactional
@@ -341,7 +368,11 @@ public class InvitationService {
                 "Invitation", resent.getId().toString(), "INVITATION_RESENT", "INVITATION_API",
                 existing.getNormalizedEmail());
 
-        return new InvitationResult(resent.getId(), rawToken, resent.getExpiresAt());
+        boolean emailDispatched = dispatchInvitationEmail(
+                tenantId, existing.getNormalizedEmail(), existing.getDisplayName(),
+                existing.getRoleCode(), rawToken, resent.getExpiresAt());
+
+        return new InvitationResult(resent.getId(), rawToken, resent.getExpiresAt(), emailDispatched);
     }
 
     @Transactional(readOnly = true)
@@ -399,6 +430,29 @@ public class InvitationService {
         return actor.roles().isEmpty() ? "UNKNOWN" : actor.roles().iterator().next();
     }
 
-    public record InvitationResult(UUID invitationId, String token, Instant expiresAt) {
+    private boolean dispatchInvitationEmail(
+            UUID tenantId,
+            String email,
+            String displayName,
+            String roleCode,
+            String rawToken,
+            Instant expiresAt) {
+        if (invitationEmailSender == null) {
+            return false;
+        }
+        try {
+            invitationEmailSender.sendInvitationEmail(tenantId, email, displayName, roleCode, rawToken, expiresAt);
+            return true;
+        } catch (RuntimeException ex) {
+            log.warn("Invitation email dispatch failed for tenantId={}: {} - {}",
+                    tenantId, ex.getClass().getSimpleName(), ex.getMessage());
+            return false;
+        }
+    }
+
+    public record InvitationResult(UUID invitationId, String token, Instant expiresAt, boolean emailDispatched) {
+        public InvitationResult(UUID invitationId, String token, Instant expiresAt) {
+            this(invitationId, token, expiresAt, false);
+        }
     }
 }

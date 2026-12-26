@@ -312,7 +312,7 @@ public class AuthController {
 
     public record CompleteOrganizationActivationRequest(
             @NotBlank String token,
-            @NotBlank @Size(min = 8, max = 128) String password
+            @Size(max = 128) String password
     ) {}
 
     public record MessageResponse(String message) {}

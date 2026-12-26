@@ -43,10 +43,12 @@ class Phase4WorkflowRuntimeTest {
     @Autowired OrganizationRepository organizationRepository;
     @Autowired TenantUserRepository tenantUserRepository;
     @Autowired TenantUserRoleRepository tenantUserRoleRepository;
+    @Autowired com.flownexus.modules.identity.application.IdentityUserService identityUserService;
 
     private UUID tenantId;
     private UUID orgId;
     private String employeeToken;
+    private String adminToken;
     private String otherTenantToken;
     private UUID publishedDefId;
     private UUID pinnedVersionId;
@@ -75,6 +77,20 @@ class Phase4WorkflowRuntimeTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         employeeToken = objectMapper.readTree(loginResp).get("accessToken").asText();
 
+        UUID adminId = UUID.randomUUID();
+        TenantUser admin = new TenantUser(adminId, tenantId, orgId, "admin-" + uniq + "@org.local",
+                passwordEncoder.encode("Pass123!"), "Org Admin", TenantUserStatus.ACTIVE, now);
+        admin.markEmailVerified(now);
+        tenantUserRepository.save(admin);
+        identityUserService.assignRole(tenantId, adminId, RoleConstants.TENANT_ORG_ADMIN);
+
+        String adminLoginResp = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "tenantId", tenantId.toString(), "userId", admin.getUserCode(), "password", "Pass123!"))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        adminToken = objectMapper.readTree(adminLoginResp).get("accessToken").asText();
+
         // Other tenant for isolation
         UUID otherTenant = UUID.randomUUID();
         UUID otherOrg = UUID.randomUUID();
@@ -95,14 +111,14 @@ class Phase4WorkflowRuntimeTest {
 
         // Create and publish a 2-step approval workflow: START -> APPROVAL1 -> APPROVAL2 -> END
         String defResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "Expense Approval"))))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         publishedDefId = UUID.fromString(objectMapper.readTree(defResp).get("id").asText());
 
         String verResp = mockMvc.perform(get("/api/workflows/" + publishedDefId + "/versions")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andReturn().getResponse().getContentAsString();
         pinnedVersionId = UUID.fromString(objectMapper.readTree(verResp).get(0).get("id").asText());
 
@@ -112,7 +128,7 @@ class Phase4WorkflowRuntimeTest {
         addPhase(publishedDefId, pinnedVersionId, 4, "END", "End");
 
         mockMvc.perform(post("/api/workflows/" + publishedDefId + "/publish")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk());
     }
 
@@ -282,19 +298,19 @@ class Phase4WorkflowRuntimeTest {
     void requiredFormFieldsAreValidatedOnSubmitAndQueueClaimEnforcesDeptAndRole() throws Exception {
         // Create a workflow with a FORM phase + required NUMBER field + scoped APPROVAL phase
         String defResp = mockMvc.perform(post("/api/workflows")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "Validated Expense"))))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         UUID defId = UUID.fromString(objectMapper.readTree(defResp).get("id").asText());
 
         String verResp = mockMvc.perform(get("/api/workflows/" + defId + "/versions")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andReturn().getResponse().getContentAsString();
         UUID verId = UUID.fromString(objectMapper.readTree(verResp).get(0).get("id").asText());
 
         String formPhaseResp = mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", 1, "nodeType", "FORM", "name", "Request Form"))))
@@ -302,7 +318,7 @@ class Phase4WorkflowRuntimeTest {
         UUID formPhaseId = UUID.fromString(objectMapper.readTree(formPhaseResp).get("id").asText());
 
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/fields")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseId", formPhaseId.toString(),
@@ -315,7 +331,7 @@ class Phase4WorkflowRuntimeTest {
 
         // Scoped approval phase requiring ROLE_TENANT_DEPT_MANAGER
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + verId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", 2,
@@ -326,7 +342,7 @@ class Phase4WorkflowRuntimeTest {
         addPhase(defId, verId, 3, "END", "End");
 
         mockMvc.perform(post("/api/workflows/" + defId + "/publish")
-                        .header("Authorization", "Bearer " + employeeToken))
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk());
 
         // Draft missing required field -> submit returns 400
@@ -368,7 +384,7 @@ class Phase4WorkflowRuntimeTest {
 
     private void addPhase(UUID defId, UUID versionId, int order, String nodeType, String name) throws Exception {
         mockMvc.perform(post("/api/workflows/" + defId + "/versions/" + versionId + "/phases")
-                        .header("Authorization", "Bearer " + employeeToken)
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "phaseOrder", order, "nodeType", nodeType, "name", name))))

@@ -146,12 +146,18 @@ export function SuperAdminDashboard() {
   const [orgOverviewLoading, setOrgOverviewLoading] = useState(false);
   const [orgModalTab, setOrgModalTab] = useState<'overview' | 'profile'>('overview');
   const [detailSaving, setDetailSaving] = useState(false);
+  const [detailResending, setDetailResending] = useState(false);
+  const [detailNotice, setDetailNotice] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editLegalName, setEditLegalName] = useState('');
   const [editIndustry, setEditIndustry] = useState('');
   const [editCountry, setEditCountry] = useState('');
   const [editTimezone, setEditTimezone] = useState('');
   const [editContactEmail, setEditContactEmail] = useState('');
+  const [editAdminEmail, setEditAdminEmail] = useState('');
+  const [editAdminDisplayName, setEditAdminDisplayName] = useState('');
+  const [editExpiryHours, setEditExpiryHours] = useState(72);
 
   // Subscriptions tab
   const [subTenantId, setSubTenantId] = useState('');
@@ -246,7 +252,7 @@ export function SuperAdminDashboard() {
 
   const handleLogout = async () => {
     await logout();
-    navigate('/platform/login', { replace: true });
+    navigate('/platform-login', { replace: true });
   };
 
   const openWizard = () => {
@@ -323,6 +329,8 @@ export function SuperAdminDashboard() {
   const openOrgDetailModal = async (orgId: string) => {
     if (!session?.accessToken) return;
     setError(null);
+    setDetailNotice(null);
+    setDetailError(null);
     setOrgOverview(null);
     setOrgOverviewLoading(true);
     setOrgModalTab('overview');
@@ -339,6 +347,9 @@ export function SuperAdminDashboard() {
       setEditCountry(detail.country ?? '');
       setEditTimezone(detail.timezone ?? '');
       setEditContactEmail(detail.contactEmail ?? '');
+      setEditAdminEmail(detail.adminEmail ?? detail.activation?.adminEmail ?? '');
+      setEditAdminDisplayName(detail.adminDisplayName ?? detail.activation?.adminDisplayName ?? '');
+      setEditExpiryHours(detail.invitationExpiryHours ?? 72);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load organization details');
     } finally {
@@ -350,6 +361,8 @@ export function SuperAdminDashboard() {
     e.preventDefault();
     if (!session?.accessToken || !selectedOrg || detailSaving) return;
     setDetailSaving(true);
+    setDetailNotice(null);
+    setDetailError(null);
     setError(null);
     try {
       const updated = await updatePlatformOrganizationProfile(session.accessToken, selectedOrg.id, {
@@ -359,14 +372,53 @@ export function SuperAdminDashboard() {
         country: editCountry.trim(),
         timezone: editTimezone.trim(),
         contactEmail: editContactEmail.trim(),
+        adminEmail: editAdminEmail.trim() || undefined,
+        adminDisplayName: editAdminDisplayName.trim() || undefined,
+        invitationExpiryHours: editExpiryHours,
       });
       setSelectedOrg(updated);
-      setNotice(`Updated organization profile for ${updated.name}.`);
+      setEditAdminEmail(updated.adminEmail ?? updated.activation?.adminEmail ?? '');
+      setEditAdminDisplayName(updated.adminDisplayName ?? updated.activation?.adminDisplayName ?? '');
+      setEditExpiryHours(updated.invitationExpiryHours ?? 72);
+      setDetailNotice(`Profile & admin details saved for ${updated.name}.`);
+      setNotice(`Updated organization & admin details for ${updated.name}.`);
       await loadOrganizations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update organization profile');
+      const msg = err instanceof Error ? err.message : 'Failed to update organization profile';
+      setDetailError(msg);
+      setError(msg);
     } finally {
       setDetailSaving(false);
+    }
+  };
+
+  const handleResendFromModal = async () => {
+    if (!session?.accessToken || !selectedOrg || detailResending) return;
+    setDetailResending(true);
+    setDetailNotice(null);
+    setDetailError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await resendPlatformOrganizationActivation(session.accessToken, selectedOrg.tenantId);
+      const refreshed = await fetchPlatformOrganizationDetail(session.accessToken, selectedOrg.id).catch(() => selectedOrg);
+      setSelectedOrg(refreshed);
+      if (res.emailDispatched) {
+        const msg = `Activation link resent to ${res.adminEmail} (expires ${formatDate(res.expiresAt)}).`;
+        setDetailNotice(msg);
+        setNotice(msg);
+      } else {
+        const msg = `Activation token regenerated for ${res.adminEmail}, but SMTP email dispatch failed. Check backend mail configuration.`;
+        setDetailError(msg);
+        setError(msg);
+      }
+      await loadOverview();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resend activation email';
+      setDetailError(msg);
+      setError(msg);
+    } finally {
+      setDetailResending(false);
     }
   };
 
@@ -639,16 +691,20 @@ export function SuperAdminDashboard() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto space-y-6">
-          {error && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-center justify-between">
-              <span>{error}</span>
-              <button type="button" onClick={() => setError(null)} className="text-rose-200 hover:text-white bg-transparent border-0 text-xs">✕</button>
-            </div>
-          )}
-          {notice && (
-            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs flex items-center justify-between">
-              <span>{notice}</span>
-              <button type="button" onClick={() => setNotice(null)} className="text-emerald-200 hover:text-white bg-transparent border-0 text-xs">✕</button>
+          {!selectedOrg && !wizardOpen && (error || notice) && (
+            <div className="fixed bottom-5 right-5 z-[60] max-w-md w-full space-y-2 pointer-events-auto">
+              {error && (
+                <div className="p-3.5 rounded-xl bg-[#1a0f16] border border-rose-500/60 text-rose-200 text-xs shadow-2xl flex items-start justify-between gap-3">
+                  <span>{error}</span>
+                  <button type="button" onClick={() => setError(null)} className="text-rose-200 hover:text-white bg-transparent border-0 text-xs shrink-0">✕</button>
+                </div>
+              )}
+              {notice && (
+                <div className="p-3.5 rounded-xl bg-[#0c1f1a] border border-emerald-500/60 text-emerald-200 text-xs shadow-2xl flex items-start justify-between gap-3">
+                  <span>{notice}</span>
+                  <button type="button" onClick={() => setNotice(null)} className="text-emerald-200 hover:text-white bg-transparent border-0 text-xs shrink-0">✕</button>
+                </div>
+              )}
             </div>
           )}
 
@@ -913,9 +969,9 @@ export function SuperAdminDashboard() {
                                   type="button"
                                   disabled={busyTenantId === org.tenantId}
                                   onClick={() => void handleResendActivation(org)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium"
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium disabled:opacity-50"
                                 >
-                                  Resend Activation
+                                  {busyTenantId === org.tenantId ? 'Sending...' : 'Resend Activation'}
                                 </button>
                               )}
                               {org.status === 'ACTIVE' && (
@@ -1518,8 +1574,17 @@ export function SuperAdminDashboard() {
 
       {/* ==================== MODAL: ORGANIZATION MANAGEMENT & TELEMETRY ==================== */}
       {selectedOrg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Organization Detail">
-          <div className="w-full max-w-4xl bg-[#0f1623] border border-[#1e293b] rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+        <div
+          onClick={() => setSelectedOrg(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Organization Detail"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl bg-[#0f1623] border border-[#1e293b] rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+          >
             <div className="px-6 py-4 border-b border-[#1e293b] flex items-center justify-between bg-[#0b101b]">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center font-bold text-indigo-300 text-xs">
@@ -1564,6 +1629,18 @@ export function SuperAdminDashboard() {
             </div>
 
             <div className="p-6 space-y-5 text-xs overflow-y-auto">
+              {detailError && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-300 flex items-center justify-between gap-2">
+                  <span>{detailError}</span>
+                  <button type="button" onClick={() => setDetailError(null)} className="text-rose-200 hover:text-white bg-transparent border-0">Dismiss</button>
+                </div>
+              )}
+              {detailNotice && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-2.5 text-xs text-emerald-300 flex items-center justify-between gap-2">
+                  <span>{detailNotice}</span>
+                  <button type="button" onClick={() => setDetailNotice(null)} className="text-emerald-200 hover:text-white bg-transparent border-0">Dismiss</button>
+                </div>
+              )}
               {orgModalTab === 'overview' && (
                 <>
                   {orgOverviewLoading && !orgOverview ? (
@@ -1697,10 +1774,22 @@ export function SuperAdminDashboard() {
                   </div>
 
                   {selectedOrg.activation && (
-                    <div className="p-3.5 rounded-xl bg-[#090d16] border border-[#1e293b] space-y-1">
-                      <div className="text-[11px] font-semibold text-slate-300">Latest Activation Token</div>
-                      <div className="text-slate-400">Admin: {selectedOrg.activation.adminDisplayName} ({selectedOrg.activation.adminEmail})</div>
-                      <div className="text-slate-400">Status: {selectedOrg.activation.status} · Expires: {formatDate(selectedOrg.activation.expiresAt)}</div>
+                    <div className="p-3.5 rounded-xl bg-[#090d16] border border-[#1e293b] flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-semibold text-slate-300">Latest Activation Token</div>
+                        <div className="text-slate-400">Admin: {selectedOrg.activation.adminDisplayName} ({selectedOrg.activation.adminEmail})</div>
+                        <div className="text-slate-400">Status: {selectedOrg.activation.status} · Expires: {formatDate(selectedOrg.activation.expiresAt)}</div>
+                      </div>
+                      {selectedOrg.status === 'PENDING_ACTIVATION' && (
+                        <button
+                          type="button"
+                          disabled={detailResending}
+                          onClick={() => void handleResendFromModal()}
+                          className="px-3.5 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold text-xs disabled:opacity-50"
+                        >
+                          {detailResending ? 'Sending Activation...' : 'Resend Activation Link'}
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1730,8 +1819,37 @@ export function SuperAdminDashboard() {
                         <span className="text-slate-300">Contact Email</span>
                         <input type="email" value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                       </label>
+                      <label className="space-y-1">
+                        <span className="text-slate-300">Invitation Expiry (Hours)</span>
+                        <input type="number" min={1} max={720} value={editExpiryHours} onChange={(e) => setEditExpiryHours(Number(e.target.value) || 72)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono" />
+                      </label>
                     </div>
-                    <div className="flex justify-end gap-2">
+
+                    <div className="pt-3 border-t border-[#1e293b] space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-200">Primary Organization Admin Details</span>
+                        {selectedOrg.adminUserCode && (
+                          <span className="text-[11px] font-mono text-indigo-300">User ID: {selectedOrg.adminUserCode}</span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <span className="text-slate-300">Admin Display Name</span>
+                          <input value={editAdminDisplayName} onChange={(e) => setEditAdminDisplayName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-300">Admin Email</span>
+                          <input type="email" value={editAdminEmail} onChange={(e) => setEditAdminEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                        </label>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {selectedOrg.status === 'PENDING_ACTIVATION'
+                          ? 'Changing Admin Email rotates the pending activation token and dispatches a new activation link.'
+                          : 'Updates the primary Organization Admin contact details without accessing internal tenant data.'}
+                      </p>
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
                       <button type="button" onClick={() => setSelectedOrg(null)} className="px-4 py-2 rounded-lg text-slate-300 hover:bg-slate-800 bg-transparent border border-[#1e293b]">
                         Close
                       </button>

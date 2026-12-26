@@ -26,6 +26,9 @@ public class WorkflowDefinition {
 
     private String description;
 
+    @Column(length = 100)
+    private String category;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private WorkflowDefinitionStatus status = WorkflowDefinitionStatus.DRAFT;
@@ -67,13 +70,22 @@ public class WorkflowDefinition {
     }
 
     public void updateDraft(String name, String description, UUID departmentId) {
+        updateDraft(name, description, departmentId, this.category);
+    }
+
+    public void updateDraft(String name, String description, UUID departmentId, String category) {
         if (this.status != WorkflowDefinitionStatus.DRAFT) {
             throw new IllegalStateException("Only DRAFT definitions can be edited directly.");
         }
         this.name = name;
         this.description = description;
         this.departmentId = departmentId;
+        this.category = category;
         this.updatedAt = Instant.now();
+    }
+
+    public void setCategory(String category) {
+        this.category = category;
     }
 
     public UUID getId()                          { return id; }
@@ -82,6 +94,7 @@ public class WorkflowDefinition {
     public UUID getDepartmentId()                { return departmentId; }
     public String getName()                      { return name; }
     public String getDescription()               { return description; }
+    public String getCategory()                  { return category; }
     public WorkflowDefinitionStatus getStatus()  { return status; }
     public UUID getCurrentPublishedVersionId()   { return currentPublishedVersionId; }
     public UUID getCreatedBy()                   { return createdBy; }

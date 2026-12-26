@@ -49,6 +49,9 @@ public class WorkflowFormField {
     @Column(name = "field_order")
     private int fieldOrder;
 
+    @Column(name = "visibility_json", columnDefinition = "TEXT")
+    private String visibilityJson;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -72,12 +75,37 @@ public class WorkflowFormField {
         this.fieldOrder = fieldOrder;
     }
 
+    public void update(UUID phaseId, String fieldKey, FieldType fieldType, String label,
+                       String helpText, boolean required, String validationJson,
+                       String optionsJson, String visibilityJson, String defaultValue, int fieldOrder) {
+        this.phaseId = phaseId;
+        this.fieldKey = fieldKey;
+        this.fieldType = fieldType;
+        this.label = label;
+        this.helpText = helpText;
+        this.required = required;
+        this.validationJson = validationJson;
+        this.optionsJson = optionsJson;
+        this.visibilityJson = visibilityJson;
+        this.defaultValue = defaultValue;
+        this.fieldOrder = fieldOrder;
+    }
+
+    public void setFieldOrder(int fieldOrder) {
+        this.fieldOrder = fieldOrder;
+    }
+
+    public void setVisibilityJson(String visibilityJson) {
+        this.visibilityJson = visibilityJson;
+    }
+
     public UUID getId()                   { return id; }
     public UUID getTenantId()             { return tenantId; }
     public UUID getWorkflowVersionId()    { return workflowVersionId; }
     public UUID getPhaseId()              { return phaseId; }
     public String getFieldKey()           { return fieldKey; }
     public FieldType getFieldType()       { return fieldType; }
+    public String getVisibilityJson()     { return visibilityJson; }
     public String getLabel()              { return label; }
     public String getHelpText()           { return helpText; }
     public boolean isRequired()           { return required; }

@@ -48,8 +48,10 @@ import {
   WorkflowTaskItem,
 } from '../api/client';
 import { DashboardLayout, NavItem } from '../components/DashboardLayout';
+import { DepartmentPortalPanel } from '../components/DepartmentPortalPanel';
 import { DesignationManagementPanel } from '../components/DesignationManagementPanel';
 import { EmployeeDesignationPanel } from '../components/EmployeeDesignationPanel';
+import { EmployeePortalModal } from '../components/EmployeePortalModal';
 import { RbacManagementPanel } from '../components/RbacManagementPanel';
 import { useAuth } from '../context/AuthContext';
 
@@ -83,6 +85,8 @@ export function OrgAdminDashboard() {
   // Departments & Teams tab
   const [newDeptName, setNewDeptName] = useState('');
   const [selectedDeptId, setSelectedDeptId] = useState('');
+  const [portalDeptId, setPortalDeptId] = useState<string | null>(null);
+  const [portalEmployeeId, setPortalEmployeeId] = useState<string | null>(null);
   const [teams, setTeams] = useState<TeamItem[]>([]);
   const [newTeamName, setNewTeamName] = useState('');
 
@@ -361,7 +365,11 @@ export function OrgAdminDashboard() {
       setInviteEmail('');
       setInviteDisplayName('');
       setInviteDesignationId('');
-      setNotice(`Invitation created (expires ${formatDate(res.expiresAt)}).`);
+      setNotice(
+        res.emailDispatched
+          ? `Invitation email sent (expires ${formatDate(res.expiresAt)}).`
+          : `Invitation created (expires ${formatDate(res.expiresAt)}), but SMTP email dispatch failed.`
+      );
       await loadEmployeesAndInvites();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send invitation');
@@ -540,7 +548,23 @@ export function OrgAdminDashboard() {
         </>
       )}
 
-      {activeSection === 'departments' && (
+      {activeSection === 'departments' && portalDeptId && session?.accessToken && (
+        <DepartmentPortalPanel
+          token={session.accessToken}
+          departmentId={portalDeptId}
+          allDepartments={departments}
+          onBack={() => setPortalDeptId(null)}
+          onSelectEmployee={(empId) => setPortalEmployeeId(empId)}
+          onOpenWorkflowsTab={() => {
+            setPortalDeptId(null);
+            setActiveSection('workflows');
+          }}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'departments' && !portalDeptId && (
         <div className="panel-grid">
           <div className="card">
             <div className="card-title">
@@ -573,7 +597,16 @@ export function OrgAdminDashboard() {
                 <tbody>
                   {departments.map((dept) => (
                     <tr key={dept.id}>
-                      <td><strong>{dept.name}</strong></td>
+                      <td>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ fontWeight: 700, padding: 0, textAlign: 'left' }}
+                          onClick={() => setPortalDeptId(dept.id)}
+                        >
+                          {dept.name}
+                        </button>
+                      </td>
                       <td>
                         <span className={`status-chip ${dept.status === 'ACTIVE' ? '' : 'warn'}`}>
                           {dept.status}
@@ -581,6 +614,9 @@ export function OrgAdminDashboard() {
                       </td>
                       <td>
                         <div className="action-row">
+                          <button type="button" className="btn-primary" onClick={() => setPortalDeptId(dept.id)}>
+                            Open Portal
+                          </button>
                           <button type="button" className="btn-secondary" onClick={() => setSelectedDeptId(dept.id)}>
                             Teams
                           </button>
@@ -765,7 +801,16 @@ export function OrgAdminDashboard() {
                 <tbody>
                   {employees.map((emp) => (
                     <tr key={emp.id}>
-                      <td>{emp.displayName}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ fontWeight: 600, padding: 0, textAlign: 'left' }}
+                          onClick={() => setPortalEmployeeId(emp.id)}
+                        >
+                          {emp.displayName}
+                        </button>
+                      </td>
                       <td>{emp.email}</td>
                       <td>{resolveDesignationLabel(emp.designationId)}</td>
                       <td>
@@ -773,6 +818,13 @@ export function OrgAdminDashboard() {
                       </td>
                       <td>
                         <div className="action-row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => setPortalEmployeeId(emp.id)}
+                          >
+                            View Performance
+                          </button>
                           <button
                             type="button"
                             className="btn-secondary"
@@ -1546,6 +1598,17 @@ export function OrgAdminDashboard() {
             )}
           </div>
         </div>
+      )}
+      {portalEmployeeId && session?.accessToken && (
+        <EmployeePortalModal
+          token={session.accessToken}
+          employeeId={portalEmployeeId}
+          resolveDepartmentName={(deptId) =>
+            departments.find((d) => d.id === deptId)?.name ?? (deptId ? deptId.slice(0, 8) : 'Unassigned')
+          }
+          resolveDesignationLabel={resolveDesignationLabel}
+          onClose={() => setPortalEmployeeId(null)}
+        />
       )}
     </DashboardLayout>
   );

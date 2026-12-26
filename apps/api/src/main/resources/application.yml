@@ -42,6 +42,7 @@ flownexus:
     reset-url-base: ${FLOW_NEXUS_MAIL_RESET_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/reset-password}
     org-activation-url-base: ${FLOW_NEXUS_MAIL_ORG_ACTIVATION_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/activate-organization}
     verify-email-url-base: ${FLOW_NEXUS_MAIL_VERIFY_EMAIL_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/verify-email}
+    invitation-url-base: ${FLOW_NEXUS_MAIL_INVITATION_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/accept-invitation}
   security:
     jwt-secret: ${FLOW_NEXUS_JWT_SECRET:dev-only-change-this-32-byte-minimum-secret-key-0000}
     access-token-ttl-minutes: ${FLOW_NEXUS_ACCESS_TOKEN_TTL_MINUTES:30}

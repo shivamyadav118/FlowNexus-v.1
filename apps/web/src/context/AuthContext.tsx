@@ -166,7 +166,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     const hint = readSessionHint();
     const onPublicLogin =
-      window.location.pathname === '/login' || window.location.pathname === '/platform/login';
+      window.location.pathname === '/login' ||
+      window.location.pathname === '/platform-login';
     if (!hint && onPublicLogin) {
       setInitializing(false);
       return;

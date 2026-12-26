@@ -112,6 +112,9 @@ export interface ActivationMetadata {
 
 export interface OrganizationDetail extends OrganizationSummary {
   invitationExpiryHours: number;
+  adminEmail?: string | null;
+  adminDisplayName?: string | null;
+  adminUserCode?: string | null;
   updatedAt: string;
   activation?: ActivationMetadata | null;
 }
@@ -158,6 +161,9 @@ export interface UpdateOrganizationProfilePayload {
   country?: string;
   timezone?: string;
   contactEmail?: string;
+  adminEmail?: string;
+  adminDisplayName?: string;
+  invitationExpiryHours?: number;
 }
 
 export type BillingStatus = 'TRIAL' | 'ACTIVE' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED';
@@ -392,7 +398,9 @@ export interface CompletedOrganizationActivationResponse {
   organizationName: string;
   orgCode: string;
   adminEmail: string;
+  adminUserCode?: string | null;
   status: string;
+  temporaryPassword?: string | null;
 }
 
 export function validateOrganizationActivation(
@@ -406,11 +414,11 @@ export function validateOrganizationActivation(
 
 export function completeOrganizationActivation(
   token: string,
-  password: string
+  password?: string
 ): Promise<CompletedOrganizationActivationResponse> {
   return request<CompletedOrganizationActivationResponse>('/api/auth/activate-organization', {
     method: 'POST',
-    body: JSON.stringify({ token, password }),
+    body: JSON.stringify(password ? { token, password } : { token }),
   });
 }
 
@@ -933,8 +941,8 @@ export function inviteEmployee(
   token: string,
   deptId: string,
   payload: { email: string; displayName: string; teamId: string; roleCode: string; designationId?: string | null }
-): Promise<{ invitationId: string; rawToken: string; expiresAt: string }> {
-  return request<{ invitationId: string; rawToken: string; expiresAt: string }>(
+): Promise<{ invitationId: string; token?: string; expiresAt: string; emailDispatched?: boolean }> {
+  return request<{ invitationId: string; token?: string; expiresAt: string; emailDispatched?: boolean }>(
     `/api/departments/${deptId}/invitations`,
     { method: 'POST', body: JSON.stringify(payload) },
     token
@@ -945,12 +953,137 @@ export function resendDepartmentInvitation(
   token: string,
   deptId: string,
   invitationId: string
-): Promise<{ invitationId: string; rawToken: string; expiresAt: string }> {
-  return request<{ invitationId: string; rawToken: string; expiresAt: string }>(
+): Promise<{ invitationId: string; token?: string; expiresAt: string; emailDispatched?: boolean }> {
+  return request<{ invitationId: string; token?: string; expiresAt: string; emailDispatched?: boolean }>(
     `/api/departments/${deptId}/invitations/${invitationId}/resend`,
     { method: 'POST' },
     token
   );
+}
+
+export function acceptEmployeeInvitation(
+  token: string,
+  password: string
+): Promise<{ id: string; email: string; displayName: string; status: string }> {
+  return request<{ id: string; email: string; displayName: string; status: string }>(
+    '/api/invitations/accept',
+    { method: 'POST', body: JSON.stringify({ token, password }) }
+  );
+}
+
+export interface DepartmentPortalData {
+  department: {
+    id: string;
+    name: string;
+    status: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+  teams: Array<{ id: string; name: string; status: string }>;
+  summary: {
+    totalEmployees: number;
+    activeEmployees: number;
+    totalTasks: number;
+    queuedTasks: number;
+    claimedTasks: number;
+    sentBackTasks: number;
+    remainingTasks: number;
+    completedTasks: number;
+    rejectedTasks: number;
+    workflowsCount: number;
+  };
+  employees: Array<{
+    id: string;
+    userCode: string;
+    displayName: string;
+    email: string;
+    status: string;
+    teamId: string | null;
+    designationId: string | null;
+    openTasksCount: number;
+    completedTasksCount: number;
+    currentTaskStatus: string | null;
+    currentInstanceId: string | null;
+  }>;
+  tasks: Array<{
+    id: string;
+    instanceId: string;
+    status: string;
+    targetRoleCode: string | null;
+    assigneeId: string | null;
+    assigneeName: string | null;
+    createdAt: string;
+    claimedAt: string | null;
+    completedAt: string | null;
+  }>;
+  workflows: Array<{
+    id: string;
+    name: string;
+    description: string | null;
+    status: string;
+    departmentId: string | null;
+    currentPublishedVersionId: string | null;
+    createdAt: string;
+  }>;
+}
+
+export interface EmployeePortalData {
+  employee: {
+    id: string;
+    userCode: string;
+    displayName: string;
+    email: string;
+    status: string;
+    primaryDepartmentId: string | null;
+    primaryTeamId: string | null;
+    designationId: string | null;
+    emailVerified: boolean;
+    createdAt: string;
+    updatedAt: string;
+  };
+  metrics: {
+    workflowsRequested: number;
+    workflowsCompleted: number;
+    workflowsInProgress: number;
+    tasksAssignedTotal: number;
+    tasksActive: number;
+    tasksCompleted: number;
+    tasksRejected: number;
+    avgCompletionMinutes: number | null;
+    activeDaysLast30: number;
+    lastActiveAt: string | null;
+    totalTrackedEvents: number;
+  };
+  currentTasks: Array<{
+    id: string;
+    instanceId: string;
+    targetDepartmentId: string | null;
+    targetRoleCode: string | null;
+    status: string;
+    claimedAt: string | null;
+    createdAt: string;
+  }>;
+  recentCompletedTasks: Array<{
+    id: string;
+    instanceId: string;
+    status: string;
+    claimedAt: string | null;
+    completedAt: string | null;
+  }>;
+  recentActivity: Array<{
+    id: string;
+    action: string;
+    entityType: string;
+    occurredAt: string;
+  }>;
+}
+
+export function fetchDepartmentPortal(token: string, departmentId: string): Promise<DepartmentPortalData> {
+  return request<DepartmentPortalData>(`/api/dashboard/departments/${departmentId}/portal`, {}, token);
+}
+
+export function fetchEmployeePortal(token: string, employeeId: string): Promise<EmployeePortalData> {
+  return request<EmployeePortalData>(`/api/dashboard/employees/${employeeId}/portal`, {}, token);
 }
 
 export function fetchAllWorkflows(token: string): Promise<WorkflowDefinitionItem[]> {

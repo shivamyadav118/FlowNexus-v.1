@@ -220,7 +220,18 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
         OrganizationActivationToken latestToken = activationTokenRepository
                 .findTopByOrganizationIdOrderByCreatedAtDesc(org.getId())
                 .orElse(null);
-        return new OrganizationDetail(org, settings.getInvitationExpiryHours(), latestToken);
+        String adminEmail = latestToken != null ? latestToken.getNormalizedEmail() : null;
+        String adminDisplayName = latestToken != null ? latestToken.getDisplayName() : null;
+        String adminUserCode = null;
+        if (!org.isPendingActivation()) {
+            Optional<TenantUser> adminUser = identityUserService.findPrimaryOrgAdmin(org.getTenantId(), adminEmail);
+            if (adminUser.isPresent()) {
+                adminEmail = adminUser.get().getNormalizedEmail();
+                adminDisplayName = adminUser.get().getDisplayName();
+                adminUserCode = adminUser.get().getUserCode();
+            }
+        }
+        return new OrganizationDetail(org, settings.getInvitationExpiryHours(), latestToken, adminEmail, adminDisplayName, adminUserCode);
     }
 
     /**
@@ -313,40 +324,119 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
     }
 
     /**
-     * Updates mutable organization profile metadata without allowing changes to id, tenantId, orgCode, or status.
+     * Updates mutable organization profile metadata, invitation expiry hours, and primary admin contact
+     * without allowing changes to id, tenantId, orgCode, or status.
      */
-    @Transactional
     public OrganizationDetail updateOrganizationProfile(
             UUID id,
             UpdateOrganizationProfileCommand cmd,
             AuthenticatedPrincipal actor
     ) {
-        Organization org = findByIdOrTenantId(id);
         if (cmd.name() != null && cmd.name().isBlank()) {
             throw new IllegalArgumentException("Organization name cannot be blank");
         }
-        org.updateProfile(
-                cmd.name(),
-                cmd.legalName(),
-                cmd.industry(),
-                cmd.country(),
-                cmd.timezone(),
-                cmd.contactEmail(),
-                Instant.now()
-        );
-        Organization saved = organizationRepository.save(org);
-        auditService.recordPlatformEvent(
-                saved.getTenantId(),
-                saved.getId(),
-                actor.actorId(),
-                RoleConstants.PLATFORM_SUPER_ADMIN,
-                "Organization",
-                saved.getId().toString(),
-                "ORGANIZATION_PROFILE_UPDATED",
-                "PLATFORM_API",
-                null
-        );
-        return getOrganizationDetail(saved.getId());
+        if (cmd.invitationExpiryHours() != null && (cmd.invitationExpiryHours() < 1 || cmd.invitationExpiryHours() > 720)) {
+            throw new IllegalArgumentException("Invitation expiry hours must be between 1 and 720");
+        }
+
+        PendingResendDispatch pendingEmailDispatch = transactionTemplate.execute(status -> {
+            Organization org = findByIdOrTenantId(id);
+            org.updateProfile(
+                    cmd.name(),
+                    cmd.legalName(),
+                    cmd.industry(),
+                    cmd.country(),
+                    cmd.timezone(),
+                    cmd.contactEmail(),
+                    Instant.now()
+            );
+            Organization saved = organizationRepository.save(org);
+
+            if (cmd.invitationExpiryHours() != null) {
+                organizationStructureService.updateSettings(
+                        saved.getTenantId(), saved.getId(), cmd.invitationExpiryHours(), actor);
+            }
+
+            PendingResendDispatch dispatch = null;
+            boolean hasAdminEmailChange = cmd.adminEmail() != null && !cmd.adminEmail().isBlank();
+            boolean hasAdminNameChange = cmd.adminDisplayName() != null && !cmd.adminDisplayName().isBlank();
+
+            if (hasAdminEmailChange || hasAdminNameChange) {
+                OrganizationActivationToken latest = activationTokenRepository
+                        .findTopByOrganizationIdOrderByCreatedAtDesc(saved.getId())
+                        .orElse(null);
+
+                if (saved.isPendingActivation() && latest != null) {
+                    String nextEmail = hasAdminEmailChange
+                            ? cmd.adminEmail().trim().toLowerCase(Locale.ROOT)
+                            : latest.getNormalizedEmail();
+                    String nextName = hasAdminNameChange
+                            ? cmd.adminDisplayName().trim()
+                            : latest.getDisplayName();
+                    boolean emailChanged = !nextEmail.equalsIgnoreCase(latest.getNormalizedEmail());
+                    boolean nameChanged = !nextName.equals(latest.getDisplayName());
+
+                    if (emailChanged || nameChanged) {
+                        List<OrganizationActivationToken> pendingTokens = activationTokenRepository
+                                .findAllByOrganizationIdAndStatus(saved.getId(), OrganizationActivationTokenStatus.PENDING);
+                        for (OrganizationActivationToken token : pendingTokens) {
+                            token.revoke();
+                            activationTokenRepository.save(token);
+                        }
+                        IssuedActivationToken issued = issueActivationToken(
+                                saved, nextEmail, nextName, actor.actorId(), Instant.now()
+                        );
+                        OutboxEvent outbox = notificationService.recordOutboxEvent(
+                                saved.getTenantId(),
+                                "ORGANIZATION",
+                                saved.getId(),
+                                "ORGANIZATION_ADMIN_UPDATED",
+                                "{\"organizationId\":\"" + saved.getId() + "\",\"orgCode\":\"" + saved.getOrgCode() + "\"}"
+                        );
+                        if (emailChanged) {
+                            dispatch = new PendingResendDispatch(
+                                    saved, nextEmail, nextName,
+                                    issued.rawToken(), issued.expiresAt(), outbox.getId()
+                            );
+                        }
+                    }
+                } else if (!saved.isPendingActivation()) {
+                    String fallbackEmail = latest != null ? latest.getNormalizedEmail() : null;
+                    identityUserService.updatePrimaryOrgAdmin(
+                            saved.getTenantId(),
+                            fallbackEmail,
+                            hasAdminEmailChange ? cmd.adminEmail().trim().toLowerCase(Locale.ROOT) : null,
+                            hasAdminNameChange ? cmd.adminDisplayName().trim() : null
+                    );
+                }
+            }
+
+            auditService.recordPlatformEvent(
+                    saved.getTenantId(),
+                    saved.getId(),
+                    actor.actorId(),
+                    RoleConstants.PLATFORM_SUPER_ADMIN,
+                    "Organization",
+                    saved.getId().toString(),
+                    "ORGANIZATION_PROFILE_UPDATED",
+                    "PLATFORM_API",
+                    null
+            );
+            return dispatch;
+        });
+
+        if (pendingEmailDispatch != null) {
+            dispatchActivationEmailWithOutboxTracking(
+                    pendingEmailDispatch.organization(),
+                    pendingEmailDispatch.adminEmail(),
+                    pendingEmailDispatch.adminDisplayName(),
+                    pendingEmailDispatch.rawToken(),
+                    pendingEmailDispatch.expiresAt(),
+                    pendingEmailDispatch.outboxEventId()
+            );
+        }
+
+        return getOrganizationDetail(id);
     }
 
     /**
@@ -469,7 +559,14 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
         if (rawToken == null || rawToken.isBlank()) {
             throw new IllegalArgumentException("Activation token is required");
         }
-        validateActivationPassword(password);
+        String generatedTempPassword = null;
+        String effectivePassword = password;
+        if (effectivePassword == null || effectivePassword.isBlank()) {
+            generatedTempPassword = generateTemporaryPassword();
+            effectivePassword = generatedTempPassword;
+        } else {
+            validateActivationPassword(effectivePassword);
+        }
 
         String tokenHash = sha256(rawToken.trim());
         Instant now = Instant.now();
@@ -503,7 +600,7 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
                 tenantId,
                 organizationId,
                 token.getNormalizedEmail(),
-                passwordEncoder.encode(password),
+                passwordEncoder.encode(effectivePassword),
                 token.getDisplayName(),
                 TenantUserStatus.ACTIVE,
                 now
@@ -531,8 +628,19 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
                 savedOrg.getName(),
                 savedOrg.getOrgCode(),
                 adminUser.getNormalizedEmail(),
-                savedOrg.getStatus().name()
+                adminUser.getUserCode(),
+                savedOrg.getStatus().name(),
+                generatedTempPassword
         );
+    }
+
+    private String generateTemporaryPassword() {
+        final String chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+        StringBuilder sb = new StringBuilder("Fn!");
+        for (int i = 0; i < 11; i++) {
+            sb.append(chars.charAt(secureRandom.nextInt(chars.length())));
+        }
+        return sb.toString();
     }
 
     private static void requireUsableTokenState(OrganizationActivationToken token, Instant now) {
@@ -740,7 +848,10 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
             String industry,
             String country,
             String timezone,
-            String contactEmail
+            String contactEmail,
+            String adminEmail,
+            String adminDisplayName,
+            Integer invitationExpiryHours
     ) {}
 
     public record CreatedOrganizationResult(
@@ -754,7 +865,10 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
     public record OrganizationDetail(
             Organization organization,
             int invitationExpiryHours,
-            OrganizationActivationToken latestActivationToken
+            OrganizationActivationToken latestActivationToken,
+            String adminEmail,
+            String adminDisplayName,
+            String adminUserCode
     ) {}
 
     public record ResendActivationResult(
@@ -777,6 +891,8 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
             String organizationName,
             String orgCode,
             String adminEmail,
-            String status
+            String adminUserCode,
+            String status,
+            String temporaryPassword
     ) {}
 }

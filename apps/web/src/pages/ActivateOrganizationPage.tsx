@@ -36,12 +36,27 @@ export function ActivateOrganizationPage() {
   const [viewState, setViewState] = useState<ActivationViewState>('LOADING');
   const [validation, setValidation] = useState<OrganizationActivationValidationResponse | null>(null);
   const [completed, setCompleted] = useState<CompletedOrganizationActivationResponse | null>(null);
+  const [showCustomPasswordForm, setShowCustomPasswordForm] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const handleOneClickVerify = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await completeOrganizationActivation(token);
+      setCompleted(res);
+      setViewState('SUCCESS');
+    } catch (err) {
+      setError(mapFriendlyActivationError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -135,7 +150,7 @@ export function ActivateOrganizationPage() {
         )}
 
         {viewState === 'READY' && validation && (
-          <form onSubmit={handleSubmit} className="login-form">
+          <div className="login-form">
             <div className="org-banner">
               <div>
                 <div className="org-banner-name">{validation.organizationName}</div>
@@ -145,71 +160,107 @@ export function ActivateOrganizationPage() {
               </div>
             </div>
 
-            <label className="form-field">
-              <span>New Password</span>
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-            </label>
-
-            <label className="form-field">
-              <span>Confirm Password</span>
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                <input
-                  type={showConfirmPassword ? 'text' : 'password'}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter your password"
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => setShowConfirmPassword((prev) => !prev)}
-                >
-                  {showConfirmPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-            </label>
-
             {error && (
               <div className="login-error" role="alert">
                 {error}
               </div>
             )}
 
-            <button type="submit" className="login-submit" disabled={submitting}>
-              {submitting ? 'Activating Organization...' : 'Set Password & Activate Organization'}
+            <button
+              type="button"
+              className="login-submit"
+              disabled={submitting}
+              onClick={() => void handleOneClickVerify()}
+            >
+              {submitting ? 'Verifying & Activating...' : 'Verify Email & Activate Organization'}
             </button>
-          </form>
+
+            <div style={{ textAlign: 'center', marginTop: '0.25rem' }}>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => setShowCustomPasswordForm((prev) => !prev)}
+              >
+                {showCustomPasswordForm ? 'Hide custom password' : 'Or set a custom password now (optional)'}
+              </button>
+            </div>
+
+            {showCustomPasswordForm && (
+              <form onSubmit={handleSubmit} className="login-form" style={{ marginTop: '0.5rem' }}>
+                <label className="form-field">
+                  <span>New Password</span>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                    >
+                      {showPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="form-field">
+                  <span>Confirm Password</span>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    >
+                      {showConfirmPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </label>
+
+                <button type="submit" className="login-submit" disabled={submitting}>
+                  {submitting ? 'Activating Organization...' : 'Set Password & Activate'}
+                </button>
+              </form>
+            )}
+          </div>
         )}
 
         {viewState === 'SUCCESS' && completed && (
           <div className="login-form">
             <div className="login-notice" role="status">
               <strong>{completed.organizationName}</strong> ({completed.orgCode}) is now{' '}
-              <strong>{completed.status}</strong>. Your Organization Admin account ({completed.adminEmail}) is ready.
+              <strong>{completed.status}</strong>. Your email ({completed.adminEmail}) is verified and your workspace is active.
+              {completed.adminUserCode && (
+                <div style={{ marginTop: '0.5rem' }}>
+                  <strong>User ID:</strong> <code>{completed.adminUserCode}</code>
+                </div>
+              )}
+              {completed.temporaryPassword && (
+                <div style={{ marginTop: '0.35rem' }}>
+                  <strong>Temporary Password:</strong> <code>{completed.temporaryPassword}</code>
+                  <div style={{ fontSize: '0.8rem', opacity: 0.85, marginTop: '0.25rem' }}>
+                    Save this password to sign in (you can change it anytime via Forgot Password).
+                  </div>
+                </div>
+              )}
             </div>
             <Link to="/login" className="login-submit" style={{ textAlign: 'center', textDecoration: 'none' }}>
               Sign In to Workspace

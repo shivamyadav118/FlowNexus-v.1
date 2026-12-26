@@ -83,6 +83,53 @@ public class IdentityUserService implements EmployeeDesignationPort {
     }
 
     @Transactional(readOnly = true)
+    public Optional<TenantUser> findPrimaryOrgAdmin(UUID tenantId, String fallbackEmail) {
+        if (fallbackEmail != null && !fallbackEmail.isBlank()) {
+            Optional<TenantUser> byEmail = userRepository.findByTenantIdAndNormalizedEmail(
+                    tenantId, fallbackEmail.trim().toLowerCase(Locale.ROOT));
+            if (byEmail.isPresent()) {
+                return byEmail;
+            }
+        }
+        return userRepository.findByTenantId(tenantId).stream()
+                .filter(u -> userRoleRepository.findByTenantIdAndUserId(tenantId, u.getId()).stream()
+                        .anyMatch(r -> RoleConstants.TENANT_ORG_ADMIN.equals(r.getRoleCode())))
+                .findFirst();
+    }
+
+    @Transactional
+    public Optional<TenantUser> updatePrimaryOrgAdmin(
+            UUID tenantId,
+            String fallbackEmail,
+            String newEmail,
+            String newDisplayName
+    ) {
+        Optional<TenantUser> adminOpt = findPrimaryOrgAdmin(tenantId, fallbackEmail);
+        if (adminOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        TenantUser admin = adminOpt.get();
+        Instant now = Instant.now();
+        if (newDisplayName != null && !newDisplayName.isBlank()) {
+            admin.updateDisplayName(newDisplayName.trim(), now);
+        }
+        if (newEmail != null && !newEmail.isBlank()) {
+            String normalized = newEmail.trim().toLowerCase(Locale.ROOT);
+            if (!normalized.equalsIgnoreCase(admin.getNormalizedEmail())) {
+                userRepository.findByTenantIdAndNormalizedEmail(tenantId, normalized)
+                        .filter(existing -> !existing.getId().equals(admin.getId()))
+                        .ifPresent(existing -> {
+                            throw new IllegalArgumentException("Another user in this organization already uses email: " + normalized);
+                        });
+                admin.changeEmail(normalized, now);
+                admin.markEmailVerified(now);
+                revokeAllRefreshTokensForUser(admin.getId(), "PLATFORM_ADMIN_EMAIL_UPDATED");
+            }
+        }
+        return Optional.of(userRepository.save(admin));
+    }
+
+    @Transactional(readOnly = true)
     public List<TenantUser> listByTenantId(UUID tenantId) {
         return userRepository.findByTenantId(tenantId);
     }
@@ -109,6 +156,26 @@ public class IdentityUserService implements EmployeeDesignationPort {
                 .map(TenantUserRoleScope::getDepartmentId)
                 .distinct()
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasActiveRoleInDepartmentOrOrg(UUID tenantId, UUID userId, String roleCode, UUID departmentId) {
+        if (roleCode == null || roleCode.isBlank()) {
+            return false;
+        }
+        List<UUID> matchingAssignmentIds = userRoleRepository.findByTenantIdAndUserId(tenantId, userId).stream()
+                .filter(r -> roleCode.equals(r.getRoleCode()))
+                .map(TenantUserRole::getId)
+                .toList();
+        if (matchingAssignmentIds.isEmpty()) {
+            return false;
+        }
+        return scopeRepository.findByTenantIdAndTenantUserRoleIdInAndScopeStatus(
+                        tenantId, matchingAssignmentIds, ScopeStatus.ACTIVE).stream()
+                .anyMatch(s -> s.getScopeType() == ScopeType.ORGANIZATION
+                        || (departmentId != null
+                        && s.getScopeType() == ScopeType.DEPARTMENT
+                        && departmentId.equals(s.getDepartmentId())));
     }
 
     @Transactional

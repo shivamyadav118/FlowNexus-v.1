@@ -119,6 +119,38 @@ public class EmailTemplateService {
         return new RenderedEmail(subject, html, text);
     }
 
+    public RenderedEmail renderEmployeeInvitation(
+            String displayName,
+            String roleCode,
+            String acceptUrl,
+            Instant expiresAt
+    ) {
+        String safeName = escape(displayName == null || displayName.isBlank() ? "there" : displayName);
+        String safeRole = escape(roleCode == null ? "EMPLOYEE" : roleCode);
+        String safeUrl = escape(acceptUrl);
+
+        String subject = "You're invited to join FlowNexus";
+        String html = buildShell(
+                "Workspace Invitation",
+                "Hello " + safeName + ",",
+                "<p style=\"margin:0 0 16px;\">You have been invited to join your organization's FlowNexus workspace with role <code>"
+                        + safeRole + "</code>.</p>"
+                        + "<p style=\"margin:0 0 24px;\">Click the button below to accept your invitation and activate your account. "
+                        + "This link expires at <strong>" + escape(expiresAt.toString()) + "</strong>.</p>",
+                "Accept Invitation",
+                safeUrl,
+                "If you were not expecting this invitation, you can safely ignore this email."
+        );
+
+        String text = "Hello " + (displayName == null ? "there" : displayName) + ",\n\n"
+                + "You have been invited to join FlowNexus with role " + (roleCode == null ? "EMPLOYEE" : roleCode) + ".\n\n"
+                + "Accept your invitation here (expires at " + expiresAt + "):\n"
+                + acceptUrl + "\n\n"
+                + "If you were not expecting this invitation, please ignore this email.";
+
+        return new RenderedEmail(subject, html, text);
+    }
+
     private static String buildShell(
             String heading,
             String greeting,

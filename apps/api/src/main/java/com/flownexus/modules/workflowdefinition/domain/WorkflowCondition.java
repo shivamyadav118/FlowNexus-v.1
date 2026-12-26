@@ -45,6 +45,12 @@ public class WorkflowCondition {
         this.falsePhaseId = falsePhaseId;
     }
 
+    public void update(String expression, UUID truePhaseId, UUID falsePhaseId) {
+        this.expression = expression;
+        this.truePhaseId = truePhaseId;
+        this.falsePhaseId = falsePhaseId;
+    }
+
     public UUID getId()                   { return id; }
     public UUID getTenantId()             { return tenantId; }
     public UUID getWorkflowVersionId()    { return workflowVersionId; }
