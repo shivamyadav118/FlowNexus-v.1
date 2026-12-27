@@ -88,21 +88,17 @@ services:
       - key: MAIL_STARTTLS_ENABLED
         value: "true"
 
-  # Frontend - React + Vite
+  # Frontend - React + Vite + Nginx Reverse Proxy
   - type: web
     name: flownexus-web
-    runtime: static
-    rootDir: apps/web
-    buildCommand: npm ci && npm run build
-    staticPublishPath: dist
-
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
+    runtime: docker
+    dockerfilePath: ./apps/web/Dockerfile
+    dockerContext: ./apps/web
+    plan: free
+    healthCheckPath: /healthz
 
     envVars:
-      - key: VITE_API_BASE_URL
+      - key: API_UPSTREAM
         fromService:
           type: web
           name: flownexus-api
