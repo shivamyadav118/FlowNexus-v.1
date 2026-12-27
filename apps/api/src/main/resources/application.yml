@@ -1,3 +1,7 @@
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+
 spring:
   application:
     name: flow-nexus-api
@@ -46,6 +50,7 @@ flownexus:
   security:
     jwt-secret: ${FLOW_NEXUS_JWT_SECRET:dev-only-change-this-32-byte-minimum-secret-key-0000}
     access-token-ttl-minutes: ${FLOW_NEXUS_ACCESS_TOKEN_TTL_MINUTES:30}
+    refresh-cookie-same-site: ${FLOW_NEXUS_REFRESH_COOKIE_SAME_SITE:Strict}
     email-verification-expiry-hours: ${EMAIL_VERIFICATION_EXPIRY_HOURS:24}
     email-verification-resend-cooldown-seconds: ${EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS:60}
   platform:

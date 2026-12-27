@@ -1,0 +1,85 @@
+databases:
+  - name: flownexus-db
+    databaseName: flownexus
+    user: flownexus
+    plan: free
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: flownexus-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: FLOW_NEXUS_DB_HOST
+        fromDatabase:
+          name: flownexus-db
+          property: host
+      - key: FLOW_NEXUS_DB_PORT
+        fromDatabase:
+          name: flownexus-db
+          property: port
+      - key: FLOW_NEXUS_DB_NAME
+        fromDatabase:
+          name: flownexus-db
+          property: database
+      - key: FLOW_NEXUS_DB_USER
+        fromDatabase:
+          name: flownexus-db
+          property: user
+      - key: FLOW_NEXUS_DB_PASSWORD
+        fromDatabase:
+          name: flownexus-db
+          property: password
+      - key: FLOW_NEXUS_DB_URL
+        value: jdbc:postgresql://${FLOW_NEXUS_DB_HOST}:${FLOW_NEXUS_DB_PORT}/${FLOW_NEXUS_DB_NAME}?sslmode=require
+      - key: FLOW_NEXUS_JWT_SECRET
+        generateValue: true
+      - key: FLOW_NEXUS_ACCESS_TOKEN_TTL_MINUTES
+        value: "30"
+      - key: FLOW_NEXUS_REFRESH_COOKIE_SAME_SITE
+        value: None
+      - key: APP_FRONTEND_URL
+        sync: false
+      - key: APP_ALLOWED_ORIGINS
+        sync: false
+      - key: FLOW_NEXUS_PLATFORM_BOOTSTRAP_ENABLED
+        value: "true"
+      - key: FLOW_NEXUS_PLATFORM_BOOTSTRAP_EMAIL
+        sync: false
+      - key: FLOW_NEXUS_PLATFORM_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: MAIL_HOST
+        value: smtp-relay.brevo.com
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: MAIL_FROM_NAME
+        value: FlowNexus
+      - key: MAIL_STARTTLS_ENABLED
+        value: "true"
+
+  - type: web
+    name: flownexus-web
+    runtime: static
+    rootDir: apps/web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: flownexus-api
+          property: url

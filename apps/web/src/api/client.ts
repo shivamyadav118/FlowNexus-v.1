@@ -1,3 +1,5 @@
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -282,7 +284,11 @@ async function request<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(path, {
+  const resolvedPath = path.startsWith('http://') || path.startsWith('https://')
+    ? path
+    : `${API_BASE_URL}${path}`;
+
+  const response = await fetch(resolvedPath, {
     ...options,
     credentials: 'include',
     headers,

@@ -43,14 +43,17 @@ public class AuthController {
     private final AuthService authService;
     private final PlatformOrganizationService platformOrganizationService;
     private final Set<String> allowedFrontendOrigins;
+    private final String refreshCookieSameSite;
 
     public AuthController(
             AuthService authService,
             PlatformOrganizationService platformOrganizationService,
-            @Value("${flownexus.frontend.allowed-origins:${flownexus.frontend.base-url:http://localhost:5173}}") String allowedOriginsCsv
+            @Value("${flownexus.frontend.allowed-origins:${flownexus.frontend.base-url:http://localhost:5173}}") String allowedOriginsCsv,
+            @Value("${flownexus.security.refresh-cookie-same-site:Strict}") String refreshCookieSameSite
     ) {
         this.authService = authService;
         this.platformOrganizationService = platformOrganizationService;
+        this.refreshCookieSameSite = refreshCookieSameSite;
         this.allowedFrontendOrigins = java.util.Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
@@ -273,10 +276,11 @@ public class AuthController {
             return;
         }
         long maxAge = Math.max(0L, Duration.between(Instant.now(), expiresAt).getSeconds());
+        boolean secure = req.isSecure() || "None".equalsIgnoreCase(refreshCookieSameSite);
         ResponseCookie cookie = ResponseCookie.from(cookieName, refreshToken)
                 .httpOnly(true)
-                .secure(req.isSecure())
-                .sameSite("Strict")
+                .secure(secure)
+                .sameSite(refreshCookieSameSite)
                 .path(path)
                 .maxAge(maxAge)
                 .build();
@@ -284,10 +288,11 @@ public class AuthController {
     }
 
     private void clearRefreshCookie(HttpServletRequest req, HttpServletResponse res, String cookieName, String path) {
+        boolean secure = req.isSecure() || "None".equalsIgnoreCase(refreshCookieSameSite);
         ResponseCookie cookie = ResponseCookie.from(cookieName, "")
                 .httpOnly(true)
-                .secure(req.isSecure())
-                .sameSite("Strict")
+                .secure(secure)
+                .sameSite(refreshCookieSameSite)
                 .path(path)
                 .maxAge(0)
                 .build();
