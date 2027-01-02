@@ -2,6 +2,7 @@ package com.flownexus;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 @SpringBootApplication
+@EnableScheduling
 public class FlowNexusApplication {
 
     public static void main(String[] args) {

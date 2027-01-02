@@ -6,6 +6,7 @@ export interface NavItem {
   id: string;
   label: string;
   badge?: string | number;
+  group?: 'WORKSPACE' | 'OPERATIONS' | 'ADMINISTRATION';
 }
 
 interface DashboardLayoutProps {
@@ -13,6 +14,8 @@ interface DashboardLayoutProps {
   navItems: NavItem[];
   activeSection?: string;
   onSelectSection?: (id: string) => void;
+  searchQuery?: string;
+  onSearchChange?: (q: string) => void;
   children: React.ReactNode;
 }
 
@@ -21,6 +24,8 @@ export function DashboardLayout({
   navItems,
   activeSection,
   onSelectSection,
+  searchQuery,
+  onSearchChange,
   children,
 }: DashboardLayoutProps) {
   const { session, logout } = useAuth();
@@ -49,55 +54,92 @@ export function DashboardLayout({
     }
   };
 
+  const groups: Array<'WORKSPACE' | 'OPERATIONS' | 'ADMINISTRATION'> = [
+    'WORKSPACE',
+    'OPERATIONS',
+    'ADMINISTRATION',
+  ];
+  const hasGroups = navItems.some((i) => i.group);
+
+  const renderButton = (item: NavItem) => {
+    const showBadge =
+      item.badge !== undefined &&
+      item.badge !== null &&
+      item.badge !== '' &&
+      item.badge !== 0 &&
+      item.badge !== '0';
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={currentSection === item.id ? 'active' : ''}
+        onClick={() => handleSelect(item.id)}
+      >
+        <span>{item.label}</span>
+        {showBadge && <span className="badge-pill">{item.badge}</span>}
+      </button>
+    );
+  };
+
+  const initials = (session?.email?.[0] ?? roleLabel[0] ?? 'F').toUpperCase();
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-badge">F</div>
-          <span>FlowNexus</span>
+    <div className="fn-shell">
+      <aside className="fn-side">
+        <div className="fn-brand">
+          Flow<b>Nexus</b>
         </div>
 
-        <nav aria-label={`${roleLabel} navigation`}>
-          {navItems.map((item) => {
-            const showBadge =
-              item.badge !== undefined &&
-              item.badge !== null &&
-              item.badge !== '' &&
-              item.badge !== 0 &&
-              item.badge !== '0';
+        {hasGroups ? (
+          groups.map((group) => {
+            const items = navItems.filter((i) => (i.group ?? 'WORKSPACE') === group);
+            if (items.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-item ${currentSection === item.id ? 'active' : ''}`}
-                onClick={() => handleSelect(item.id)}
-              >
-                <span>{item.label}</span>
-                {showBadge && <span className="badge-pill">{item.badge}</span>}
-              </button>
+              <div key={group}>
+                <div className="fn-nav-label">{group}</div>
+                <nav className="fn-nav" aria-label={`${group} navigation`}>
+                  {items.map(renderButton)}
+                </nav>
+              </div>
             );
-          })}
-        </nav>
+          })
+        ) : (
+          <nav className="fn-nav" aria-label={`${roleLabel} navigation`}>
+            {navItems.map(renderButton)}
+          </nav>
+        )}
       </aside>
 
-      <div className="main-area">
-        <header className="topbar">
-          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
-            {navItems.find((i) => i.id === currentSection)?.label ?? roleLabel}
-          </div>
+      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <header className="fn-top">
+          {onSearchChange ? (
+            <input
+              id="fn-global-search"
+              name="globalSearch"
+              aria-label="Search tasks, employees, orders"
+              className="fn-search"
+              placeholder="Search tasks, employees, orders..."
+              value={searchQuery ?? ''}
+              onChange={(e) => onSearchChange(e.target.value)}
+            />
+          ) : (
+            <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fn-ink)' }}>
+              {navItems.find((i) => i.id === currentSection)?.label ?? roleLabel}
+            </div>
+          )}
 
-          <div className="user-bar">
+          <div className="fn-profile">
             <div className="user-meta">
-              <span className="user-email">{session?.email}</span>
-              <span className="user-role-tag">
-                {roleLabel}
-                {session?.tenantId ? ` · Tenant ${session.tenantId.slice(0, 8)}` : ''}
-              </span>
+              <span className="user-email">{session?.email ?? 'Authenticated User'}</span>
+              <span className="user-role-tag">{roleLabel}</span>
+            </div>
+            <div className="fn-avatar" title={session?.email ?? roleLabel}>
+              {initials}
             </div>
             <button
               type="button"
-              className="logout-btn"
-              onClick={handleLogout}
+              className="fn-btn fn-btn-small"
+              onClick={() => void handleLogout()}
               disabled={loggingOut}
             >
               {loggingOut ? 'Signing out...' : 'Logout'}
@@ -105,7 +147,7 @@ export function DashboardLayout({
           </div>
         </header>
 
-        <main className="content">{children}</main>
+        <main className="fn-main">{children}</main>
       </div>
     </div>
   );

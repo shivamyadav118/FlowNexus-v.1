@@ -19,3 +19,5 @@ flownexus:
   platform:
     bootstrap:
       enabled: false
+  ai:
+    provider: deterministic

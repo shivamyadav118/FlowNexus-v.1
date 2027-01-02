@@ -474,7 +474,7 @@ public class DashboardService {
 
         Instant now = Instant.now();
         Instant thirtyDaysAgo = now.minus(30, ChronoUnit.DAYS);
-        List<AuditEvent> employeeEvents = auditService.findTenantEvents(tenantId).stream()
+        List<AuditEvent> employeeEvents = auditService.findTenantScopedEvents(tenantId).stream()
                 .filter(e -> employeeId.equals(e.getActorId()))
                 .toList();
         long activeDaysLast30 = employeeEvents.stream()
@@ -554,5 +554,82 @@ public class DashboardService {
         result.put("recentCompletedTasks", recentCompletedRows);
         result.put("recentActivity", recentActivityRows);
         return result;
+    }
+
+    /**
+     * Real 7-day Department / Task Completion Performance Series (Phase 2 Cleanup).
+     * Aggregates daily WorkflowTask created vs completed counts in the organization's timezone,
+     * scoped to authorized departments when called by a Dept Manager.
+     */
+    public Map<String, Object> getDepartmentPerformanceSeries(UUID tenantId, UUID actorId, Set<String> actorRoles) {
+        String tzId = platformOrgService.findByTenantId(tenantId)
+                .map(Organization::getTimezone)
+                .filter(tz -> tz != null && !tz.isBlank())
+                .orElse("UTC");
+        java.time.ZoneId zone;
+        try {
+            zone = java.time.ZoneId.of(tzId);
+        } catch (Exception ex) {
+            zone = ZoneOffset.UTC;
+        }
+
+        boolean isOrgAdmin = actorRoles != null && actorRoles.contains(RoleConstants.TENANT_ORG_ADMIN);
+        List<UUID> authorizedDepts = isOrgAdmin
+                ? List.of()
+                : identityUserService.findAuthorizedDepartmentIds(tenantId, actorId);
+
+        List<WorkflowTask> tasks = runtimeService.listAllTasksForTelemetry(tenantId).stream()
+                .filter(t -> isOrgAdmin || (t.getTargetDepartmentId() != null && authorizedDepts.contains(t.getTargetDepartmentId())))
+                .toList();
+
+        LocalDate today = LocalDate.now(zone);
+        List<LocalDate> window = new java.util.ArrayList<>(7);
+        for (int i = 6; i >= 0; i--) {
+            window.add(today.minusDays(i));
+        }
+
+        Map<LocalDate, Long> createdByDay = new LinkedHashMap<>();
+        Map<LocalDate, Long> completedByDay = new LinkedHashMap<>();
+        for (LocalDate d : window) {
+            createdByDay.put(d, 0L);
+            completedByDay.put(d, 0L);
+        }
+
+        for (WorkflowTask t : tasks) {
+            if (t.getCreatedAt() != null) {
+                LocalDate cd = t.getCreatedAt().atZone(zone).toLocalDate();
+                if (createdByDay.containsKey(cd)) {
+                    createdByDay.put(cd, createdByDay.get(cd) + 1L);
+                }
+            }
+            if (t.getCompletedAt() != null) {
+                LocalDate pd = t.getCompletedAt().atZone(zone).toLocalDate();
+                if (completedByDay.containsKey(pd)) {
+                    completedByDay.put(pd, completedByDay.get(pd) + 1L);
+                }
+            }
+        }
+
+        List<Map<String, Object>> days = new java.util.ArrayList<>(7);
+        for (LocalDate d : window) {
+            long created = createdByDay.getOrDefault(d, 0L);
+            long completed = completedByDay.getOrDefault(d, 0L);
+            int rate = (created == 0L && completed == 0L)
+                    ? 0
+                    : (int) Math.min(100L, Math.round((completed * 100.0) / Math.max(1L, Math.max(created, completed))));
+            Map<String, Object> pt = new LinkedHashMap<>();
+            pt.put("date", d.toString());
+            pt.put("dayLabel", d.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH));
+            pt.put("createdCount", created);
+            pt.put("completedCount", completed);
+            pt.put("completionRate", rate);
+            days.add(pt);
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("timezone", zone.getId());
+        response.put("metricDefinition", "Daily completed WorkflowTasks as % of max(created, completed) in tenant timezone");
+        response.put("days", days);
+        return response;
     }
 }

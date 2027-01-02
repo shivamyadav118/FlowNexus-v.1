@@ -165,10 +165,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     const hint = readSessionHint();
-    const onPublicLogin =
+    const onPublicRoute =
       window.location.pathname === '/login' ||
-      window.location.pathname === '/platform-login';
-    if (!hint && onPublicLogin) {
+      window.location.pathname === '/reset-password' ||
+      window.location.pathname === '/platform-login' ||
+      window.location.pathname === '/activate-organization' ||
+      window.location.pathname === '/accept-invitation' ||
+      window.location.pathname === '/verify-email';
+    if (!hint && onPublicRoute) {
       setInitializing(false);
       return;
     }

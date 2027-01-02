@@ -24,8 +24,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import com.flownexus.sharedkernel.mail.EmailDeliveryException;
 import org.springframework.http.MediaType;
-import org.springframework.mail.MailSendException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -88,7 +88,7 @@ class Phase5EmailRecoveryAndHardeningTest {
 
     @Test
     void failedEmailDeliveryPreservesOrgTokenAndFailedOutboxAndRecoversOnResend() throws Exception {
-        Mockito.doThrow(new MailSendException("Simulated SMTP outage"))
+        Mockito.doThrow(new EmailDeliveryException("Simulated REST provider outage", "BREVO", 503, true))
                 .when(emailSender).sendActivationEmail(any(), anyString(), anyString(), anyString(), any());
 
         String createdBody = mockMvc.perform(post("/api/platform/organizations")
@@ -120,7 +120,7 @@ class Phase5EmailRecoveryAndHardeningTest {
                 .filter(e -> tenantId.equals(e.getTenantId()))
                 .toList();
         assertThat(failedEvents).hasSize(1);
-        assertThat(failedEvents.get(0).getStatus()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(failedEvents.get(0).getStatus()).isEqualTo(OutboxStatus.RETRY_SCHEDULED);
 
         // Recover via resend-activation once SMTP is healthy
         Mockito.doNothing().when(emailSender)
@@ -139,6 +139,6 @@ class Phase5EmailRecoveryAndHardeningTest {
                 .toList();
         assertThat(allEvents).hasSize(2);
         assertThat(allEvents).anyMatch(e -> "ORGANIZATION_ACTIVATION_RESENT_QUEUED".equals(e.getEventType())
-                && e.getStatus() == OutboxStatus.PUBLISHED);
+                && e.getStatus() == OutboxStatus.DISPATCHED);
     }
 }

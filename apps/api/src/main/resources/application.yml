@@ -1,10 +1,15 @@
 server:
   port: ${PORT:8080}
+  shutdown: graceful
   forward-headers-strategy: framework
 
 spring:
   application:
     name: flow-nexus-api
+  profiles:
+    default: ${SPRING_PROFILES_ACTIVE:dev}
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   config:
     import:
       - optional:file:.env[.properties]
@@ -13,6 +18,10 @@ spring:
     url: ${FLOW_NEXUS_DB_URL:jdbc:postgresql://localhost:5432/flownexus}
     username: ${FLOW_NEXUS_DB_USER:flownexus}
     password: ${FLOW_NEXUS_DB_PASSWORD:flownexus}
+    hikari:
+      maximum-pool-size: ${FLOW_NEXUS_DB_POOL_MAX:15}
+      minimum-idle: ${FLOW_NEXUS_DB_POOL_MIN:2}
+      connection-timeout: 10000
   jpa:
     open-in-view: false
     hibernate:
@@ -20,28 +29,13 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration,classpath:db/postgresql
-  mail:
-    host: ${MAIL_HOST:${FLOW_NEXUS_SMTP_HOST:smtp-relay.brevo.com}}
-    port: ${MAIL_PORT:${FLOW_NEXUS_SMTP_PORT:587}}
-    username: ${MAIL_USERNAME:${FLOW_NEXUS_SMTP_USERNAME:}}
-    password: ${MAIL_PASSWORD:${FLOW_NEXUS_SMTP_PASSWORD:}}
-    properties:
-      mail:
-        smtp:
-          auth: ${MAIL_SMTP_AUTH:${FLOW_NEXUS_SMTP_AUTH:true}}
-          starttls:
-            enable: ${MAIL_STARTTLS_ENABLED:${FLOW_NEXUS_SMTP_STARTTLS:true}}
-            required: ${MAIL_STARTTLS_ENABLED:${FLOW_NEXUS_SMTP_STARTTLS:true}}
-          connectiontimeout: 10000
-          timeout: 10000
-          writetimeout: 10000
 
 flownexus:
   frontend:
     base-url: ${APP_FRONTEND_URL:http://localhost:5173}
     allowed-origins: ${APP_ALLOWED_ORIGINS:${APP_FRONTEND_URL:http://localhost:5173}}
   mail:
-    from: ${MAIL_FROM:${FLOW_NEXUS_MAIL_FROM:}}
+    from: ${MAIL_FROM:}
     from-name: ${MAIL_FROM_NAME:FlowNexus}
     reset-url-base: ${FLOW_NEXUS_MAIL_RESET_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/reset-password}
     org-activation-url-base: ${FLOW_NEXUS_MAIL_ORG_ACTIVATION_URL_BASE:${APP_FRONTEND_URL:http://localhost:5173}/activate-organization}
@@ -58,3 +52,10 @@ flownexus:
       enabled: ${FLOW_NEXUS_PLATFORM_BOOTSTRAP_ENABLED:false}
       email: ${FLOW_NEXUS_PLATFORM_BOOTSTRAP_EMAIL:}
       password: ${FLOW_NEXUS_PLATFORM_BOOTSTRAP_PASSWORD:}
+  ai:
+    provider: ${AI_PROVIDER:auto}
+    fallback-to-deterministic: ${AI_FALLBACK_TO_DETERMINISTIC:true}
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_MODEL:gemini-2.5-flash}
+      base-url: ${GEMINI_API_BASE_URL:https://generativelanguage.googleapis.com/v1beta}

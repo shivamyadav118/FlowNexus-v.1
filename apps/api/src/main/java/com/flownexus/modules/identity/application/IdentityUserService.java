@@ -19,11 +19,17 @@ import com.flownexus.modules.identity.infrastructure.TenantUserRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRoleRepository;
 import com.flownexus.modules.identity.infrastructure.TenantUserRoleScopeRepository;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
 import com.flownexus.sharedkernel.security.EmployeeDesignationPort;
 import com.flownexus.sharedkernel.security.EmployeeDesignationSnapshot;
+import com.flownexus.sharedkernel.security.EmployeeMembershipPort;
+import com.flownexus.sharedkernel.security.EmployeeMembershipSnapshot;
+import com.flownexus.sharedkernel.security.EmployeeScopeRevocationPort;
 import com.flownexus.sharedkernel.security.PrincipalScope;
 import com.flownexus.sharedkernel.security.RoleConstants;
 import com.flownexus.sharedkernel.security.ScopeType;
+import com.flownexus.sharedkernel.security.TenantPrincipalLookupPort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,7 +45,7 @@ import java.util.UUID;
  * Keeps identity.infrastructure encapsulated within the identity module boundary.
  */
 @Service
-public class IdentityUserService implements EmployeeDesignationPort {
+public class IdentityUserService implements EmployeeDesignationPort, EmployeeMembershipPort, EmployeeScopeRevocationPort, TenantPrincipalLookupPort {
 
     private static final Set<String> PRIVILEGED_PERMISSIONS = Set.of("RBAC_ROLE_MANAGE", "ORG_EMPLOYEE_MANAGE");
 
@@ -51,6 +57,8 @@ public class IdentityUserService implements EmployeeDesignationPort {
     private final RefreshTokenRepository refreshTokenRepository;
     private final TenantUserRoleScopeRepository scopeRepository;
     private final ReactivationChallengeRepository reactivationChallengeRepository;
+    private final JdbcTemplate jdbcTemplate;
+    private final boolean isPostgres;
 
     public IdentityUserService(
             TenantUserRepository userRepository,
@@ -60,7 +68,8 @@ public class IdentityUserService implements EmployeeDesignationPort {
             PermissionRepository permissionRepository,
             RefreshTokenRepository refreshTokenRepository,
             TenantUserRoleScopeRepository scopeRepository,
-            ReactivationChallengeRepository reactivationChallengeRepository
+            ReactivationChallengeRepository reactivationChallengeRepository,
+            JdbcTemplate jdbcTemplate
     ) {
         this.userRepository = userRepository;
         this.userRoleRepository = userRoleRepository;
@@ -70,6 +79,35 @@ public class IdentityUserService implements EmployeeDesignationPort {
         this.refreshTokenRepository = refreshTokenRepository;
         this.scopeRepository = scopeRepository;
         this.reactivationChallengeRepository = reactivationChallengeRepository;
+        this.jdbcTemplate = jdbcTemplate;
+        this.isPostgres = detectPostgres(jdbcTemplate);
+    }
+
+    private static boolean detectPostgres(JdbcTemplate jdbc) {
+        try (var conn = jdbc.getDataSource().getConnection()) {
+            String product = conn.getMetaData().getDatabaseProductName();
+            return product != null && product.toLowerCase().contains("postgresql");
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Generates a strictly sequential User ID in the format TNT01, TNT02, ...
+     */
+    public String nextSequentialUserCode() {
+        String sql = isPostgres
+                ? "SELECT nextval('tenant_user_code_seq')"
+                : "SELECT NEXT VALUE FOR tenant_user_code_seq";
+        for (int attempt = 0; attempt < 100; attempt++) {
+            Long next = jdbcTemplate.queryForObject(sql, Long.class);
+            long seq = next == null ? 1L : next;
+            String candidate = String.format("TNT%02d", seq);
+            if (!userRepository.existsByUserCode(candidate)) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("Unable to allocate sequential TNT user code.");
     }
 
     @Transactional(readOnly = true)
@@ -400,5 +438,133 @@ public class IdentityUserService implements EmployeeDesignationPort {
     @Transactional(readOnly = true)
     public boolean existsActiveEmployeeWithDesignation(UUID tenantId, UUID designationId) {
         return userRepository.existsByTenantIdAndDesignationIdAndStatus(tenantId, designationId, TenantUserStatus.ACTIVE);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<EmployeeMembershipSnapshot> readSnapshot(UUID tenantId, UUID userId) {
+        return userRepository.findByIdAndTenantId(userId, tenantId)
+                .map(IdentityUserService::toMembershipSnapshot);
+    }
+
+    @Override
+    @Transactional
+    public EmployeeMembershipSnapshot lockEmployeeForTransfer(UUID tenantId, UUID userId) {
+        TenantUser user = userRepository.findByIdAndTenantIdForUpdate(userId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found in organization"));
+        return toMembershipSnapshot(user);
+    }
+
+    @Override
+    @Transactional
+    public void applyPrimaryMembership(
+            UUID tenantId,
+            UUID userId,
+            UUID departmentId,
+            UUID teamId,
+            UUID businessUnitId,
+            UUID branchId,
+            UUID locationId,
+            Instant now
+    ) {
+        TenantUser user = userRepository.findByIdAndTenantIdForUpdate(userId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found in organization"));
+        user.applyPrimaryMembership(departmentId, teamId, businessUnitId, branchId, locationId, now);
+        userRepository.save(user);
+    }
+
+    @Override
+    @Transactional
+    public int revokeNonOrgScopesForUser(UUID tenantId, UUID userId) {
+        List<TenantUserRole> assignments = userRoleRepository.findByTenantIdAndUserId(tenantId, userId);
+        if (assignments.isEmpty()) {
+            return 0;
+        }
+        List<UUID> assignmentIds = assignments.stream().map(TenantUserRole::getId).toList();
+        List<TenantUserRoleScope> activeScopes = scopeRepository
+                .findByTenantIdAndTenantUserRoleIdInAndScopeStatus(tenantId, assignmentIds, ScopeStatus.ACTIVE);
+        int revoked = 0;
+        for (TenantUserRoleScope scope : activeScopes) {
+            if (scope.getScopeType() != ScopeType.ORGANIZATION) {
+                scope.revoke();
+                scopeRepository.save(scope);
+                revoked++;
+            }
+        }
+        if (revoked > 0) {
+            userRepository.findByIdAndTenantIdForUpdate(userId, tenantId).ifPresent(user -> {
+                user.bumpTokenVersion(Instant.now());
+                userRepository.save(user);
+            });
+            revokeAllRefreshTokensForUser(userId, "EMPLOYEE_TRANSFER_SCOPE_REVOKED");
+        }
+        return revoked;
+    }
+
+    /**
+     * Resolves the user's current live active role codes. Returns an empty set if the user
+     * does not exist or is not ACTIVE (prevents stale authorization snapshots in async workers).
+     */
+    @Transactional(readOnly = true)
+    public Set<String> findActiveRoleCodesForUser(UUID tenantId, UUID userId) {
+        Optional<TenantUser> userOpt = userRepository.findByIdAndTenantId(userId, tenantId);
+        if (userOpt.isEmpty() || userOpt.get().getStatus() != TenantUserStatus.ACTIVE) {
+            return Set.of();
+        }
+        List<TenantUserRole> assignments = userRoleRepository.findByTenantIdAndUserId(tenantId, userId);
+        if (assignments.isEmpty()) {
+            return Set.of();
+        }
+        List<UUID> assignmentIds = assignments.stream().map(TenantUserRole::getId).toList();
+        Set<UUID> activeAssignmentIds = scopeRepository
+                .findByTenantIdAndTenantUserRoleIdInAndScopeStatus(tenantId, assignmentIds, ScopeStatus.ACTIVE)
+                .stream()
+                .map(TenantUserRoleScope::getTenantUserRoleId)
+                .collect(java.util.stream.Collectors.toSet());
+        return assignments.stream()
+                .filter(a -> activeAssignmentIds.contains(a.getId()))
+                .map(TenantUserRole::getRoleCode)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    /**
+     * Reconstructs an active tenant user's server-derived AuthenticatedPrincipal from live DB state.
+     * Never grants permissions on top of what the user currently holds; returns empty if missing or not ACTIVE.
+     */
+    @Transactional(readOnly = true)
+    public Optional<AuthenticatedPrincipal> loadActiveTenantPrincipal(UUID tenantId, UUID userId) {
+        if (tenantId == null || userId == null) {
+            return Optional.empty();
+        }
+        Optional<TenantUser> userOpt = userRepository.findByIdAndTenantId(userId, tenantId)
+                .filter(TenantUser::isActive);
+        if (userOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        TenantUser user = userOpt.get();
+        Set<String> activeRoles = findActiveRoleCodesForUser(tenantId, userId);
+        return Optional.of(new AuthenticatedPrincipal(
+                user.getId(),
+                PrincipalScope.TENANT,
+                user.getTenantId(),
+                user.getOrganizationId(),
+                user.getNormalizedEmail(),
+                activeRoles,
+                user.getTokenVersion(),
+                "workflow-initiator"
+        ));
+    }
+
+    private static EmployeeMembershipSnapshot toMembershipSnapshot(TenantUser u) {
+        return new EmployeeMembershipSnapshot(
+                u.getId(),
+                u.getTenantId(),
+                u.isActive(),
+                u.getPrimaryDepartmentId(),
+                u.getPrimaryTeamId(),
+                u.getPrimaryBusinessUnitId(),
+                u.getPrimaryBranchId(),
+                u.getPrimaryLocationId()
+        );
     }
 }

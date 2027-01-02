@@ -142,9 +142,11 @@ export function EmployeeDesignationPanel({
       )}
 
       <form onSubmit={handleAssignOrChange} className="form-grid" style={{ marginBottom: 16 }}>
-        <label className="form-field">
+        <label htmlFor="emp-desig-select" className="form-field">
           <span>Active Designation</span>
           <select
+            id="emp-desig-select"
+            name="selectedDesigId"
             aria-label="Select employee designation"
             value={selectedDesigId}
             onChange={(e) => setSelectedDesigId(e.target.value)}
@@ -158,9 +160,11 @@ export function EmployeeDesignationPanel({
             ))}
           </select>
         </label>
-        <label className="form-field">
+        <label htmlFor="emp-desig-reason" className="form-field">
           <span>Change Reason (optional)</span>
           <input
+            id="emp-desig-reason"
+            name="designationReason"
             aria-label="Designation change reason"
             placeholder="e.g. Promotion or role update"
             value={reason}

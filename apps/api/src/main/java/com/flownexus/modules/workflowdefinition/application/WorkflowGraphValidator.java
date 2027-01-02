@@ -11,6 +11,9 @@ import com.flownexus.modules.workflowdefinition.domain.NodeType;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowCondition;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowFormField;
 import com.flownexus.modules.workflowdefinition.domain.WorkflowPhase;
+import com.flownexus.sharedkernel.operations.OperationBindingPort;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
@@ -32,13 +35,14 @@ import java.util.regex.Pattern;
 public class WorkflowGraphValidator {
 
     private static final Pattern CONDITION_EXPR_PATTERN = Pattern.compile(
-            "^\\s*([a-zA-Z0-9_.-]+)\\s*(>=|<=|!=|==|>|<)\\s*(.+?)\\s*$");
+            "^\\s*([a-zA-Z0-9_.-]+)\\s*(>=|<=|!=|==|>|<)\\s*(-?\\d+(?:\\.\\d+)?|true|false|TRUE|FALSE|\"[^\"]*\"|'[^']*'|[a-zA-Z_][a-zA-Z0-9_.-]*)\\s*$");
     private static final Pattern FIELD_KEY_PATTERN = Pattern.compile("^[a-zA-Z0-9_.-]+$");
     private static final Set<String> VALID_APPROVAL_RULES = Set.of("ALL", "ANY_ONE");
 
     private final OrganizationStructureService organizationStructureService;
     private final IdentityUserService identityUserService;
     private final ObjectMapper objectMapper;
+    private final ObjectProvider<OperationBindingPort> operationBindingPortProvider;
 
     public WorkflowGraphValidator(
             OrganizationStructureService organizationStructureService,
@@ -48,10 +52,35 @@ public class WorkflowGraphValidator {
         this.organizationStructureService = organizationStructureService;
         this.identityUserService = identityUserService;
         this.objectMapper = objectMapper;
+        this.operationBindingPortProvider = null;
+    }
+
+    @Autowired
+    public WorkflowGraphValidator(
+            OrganizationStructureService organizationStructureService,
+            IdentityUserService identityUserService,
+            ObjectMapper objectMapper,
+            ObjectProvider<OperationBindingPort> operationBindingPortProvider
+    ) {
+        this.organizationStructureService = organizationStructureService;
+        this.identityUserService = identityUserService;
+        this.objectMapper = objectMapper;
+        this.operationBindingPortProvider = operationBindingPortProvider;
     }
 
     public ValidationReport validate(
             UUID tenantId,
+            UUID versionId,
+            List<WorkflowPhase> orderedPhases,
+            List<WorkflowCondition> conditions,
+            List<WorkflowFormField> fields
+    ) {
+        return validate(tenantId, null, versionId, orderedPhases, conditions, fields);
+    }
+
+    public ValidationReport validate(
+            UUID tenantId,
+            UUID workflowDefinitionId,
             UUID versionId,
             List<WorkflowPhase> orderedPhases,
             List<WorkflowCondition> conditions,
@@ -98,7 +127,7 @@ public class WorkflowGraphValidator {
         // Validate individual phases (departments, roles, conditions, parallel split/join)
         for (int i = 0; i < orderedPhases.size(); i++) {
             WorkflowPhase p = orderedPhases.get(i);
-            validatePhase(tenantId, p, i, orderedPhases, phaseById, condsByPhase, errors);
+            validatePhase(tenantId, workflowDefinitionId, p, i, orderedPhases, phaseById, condsByPhase, errors);
         }
 
         // Validate form fields
@@ -129,6 +158,7 @@ public class WorkflowGraphValidator {
 
     private void validatePhase(
             UUID tenantId,
+            UUID workflowDefinitionId,
             WorkflowPhase p,
             int index,
             List<WorkflowPhase> orderedPhases,
@@ -190,6 +220,19 @@ public class WorkflowGraphValidator {
             }
         }
 
+        if (p.getNodeType() == NodeType.BUSINESS_OPERATION) {
+            OperationBindingPort operationBindingPort = operationBindingPortProvider != null
+                    ? operationBindingPortProvider.getIfAvailable()
+                    : null;
+            if (workflowDefinitionId != null && operationBindingPort != null) {
+                String nodeId = resolveNodeId(p);
+                for (String bindingErr : operationBindingPort.validateBindingForNode(
+                        tenantId, null, workflowDefinitionId, nodeId)) {
+                    errors.add(new ValidationIssue("INVALID_OPERATION_BINDING", p.getId(), bindingErr));
+                }
+            }
+        }
+
         if (p.getNodeType() == NodeType.PARALLEL_SPLIT) {
             int branchTasks = 0;
             boolean foundJoin = false;
@@ -198,6 +241,11 @@ public class WorkflowGraphValidator {
                 if (next.getNodeType() == NodeType.JOIN) {
                     foundJoin = true;
                     break;
+                }
+                if (next.getNodeType() == NodeType.BUSINESS_OPERATION) {
+                    errors.add(new ValidationIssue("UNSUPPORTED_PARALLEL_OPERATION", next.getId(),
+                            "BUSINESS_OPERATION stage '" + next.getName()
+                                    + "' inside PARALLEL_SPLIT is not supported in current phase."));
                 }
                 if (next.getNodeType() == NodeType.HUMAN_TASK || next.getNodeType() == NodeType.APPROVAL) {
                     branchTasks++;
@@ -212,6 +260,24 @@ public class WorkflowGraphValidator {
                         "PARALLEL_SPLIT stage '" + p.getName() + "' must contain at least one branch task before JOIN."));
             }
         }
+    }
+
+    private String resolveNodeId(WorkflowPhase phase) {
+        String cfg = phase.getConfigJson();
+        if (cfg != null && !cfg.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(cfg);
+                if (root != null && root.hasNonNull("workflowNodeId")) {
+                    String explicit = root.get("workflowNodeId").asText("").trim();
+                    if (!explicit.isEmpty()) {
+                        return explicit;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to phase UUID below
+            }
+        }
+        return phase.getId().toString();
     }
 
     private void validateFormFields(

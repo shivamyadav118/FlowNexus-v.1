@@ -90,6 +90,11 @@ public class AuditService {
     }
 
     @Transactional(readOnly = true)
+    public List<AuditEvent> findTenantScopedEvents(UUID tenantId) {
+        return repository.findByTenantIdAndScopeOrderByOccurredAtDesc(Objects.requireNonNull(tenantId), AuditScope.TENANT);
+    }
+
+    @Transactional(readOnly = true)
     public List<AuditEvent> findPlatformEvents() {
         return repository.findByScopeOrderByOccurredAtDesc(AuditScope.PLATFORM);
     }

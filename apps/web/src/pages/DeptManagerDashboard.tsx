@@ -228,7 +228,11 @@ export function DeptManagerDashboard() {
           {claimedTasks.length > 0 && (
             <div className="card">
               <div className="card-title">My Claimed Tasks</div>
+              <label htmlFor="dm-decision-comment" className="fn-sr-only">Decision comment</label>
               <input
+                id="dm-decision-comment"
+                name="actionComment"
+                aria-label="Decision comment or rejection explanation"
                 className="search-input"
                 style={{ width: '100%', marginBottom: 12 }}
                 placeholder="Decision comment / rejection or send-back explanation"

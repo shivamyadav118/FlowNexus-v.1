@@ -67,16 +67,10 @@ services:
       - key: FLOW_NEXUS_PLATFORM_BOOTSTRAP_PASSWORD
         sync: false
 
-      - key: MAIL_HOST
-        value: smtp-relay.brevo.com
+      - key: EMAIL_PROVIDER
+        value: BREVO
 
-      - key: MAIL_PORT
-        value: "587"
-
-      - key: MAIL_USERNAME
-        sync: false
-
-      - key: MAIL_PASSWORD
+      - key: BREVO_API_KEY
         sync: false
 
       - key: MAIL_FROM
@@ -84,9 +78,6 @@ services:
 
       - key: MAIL_FROM_NAME
         value: FlowNexus
-
-      - key: MAIL_STARTTLS_ENABLED
-        value: "true"
 
   # Frontend - React + Vite + Nginx Reverse Proxy
   - type: web

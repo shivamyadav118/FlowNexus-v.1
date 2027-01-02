@@ -14,7 +14,7 @@ import java.time.Instant;
  * Logs masked delivery metadata (never the raw reset token).
  */
 @Component
-@Profile({"dev", "test"})
+@Profile({"test", "postgres"})
 public class LoggingPasswordResetEmailSender implements PasswordResetEmailSender {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingPasswordResetEmailSender.class);

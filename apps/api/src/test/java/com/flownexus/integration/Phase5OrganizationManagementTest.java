@@ -387,4 +387,57 @@ class Phase5OrganizationManagementTest {
                         .header("Authorization", "Bearer " + superAdminToken))
                 .andExpect(status().isTooManyRequests());
     }
+
+    @Test
+    void superAdminCanDirectlyChangePrimaryOrgAdminPasswordAndAdminCanSignInImmediately() throws Exception {
+        String uniq = UUID.randomUUID().toString().substring(0, 6);
+        Instant now = Instant.now();
+        UUID orgId = UUID.randomUUID();
+        UUID tenantId = UUID.randomUUID();
+        organizationRepository.save(new Organization(orgId, tenantId, "DirectPwd Org " + uniq, OrganizationStatus.ACTIVE, now));
+
+        UUID adminId = UUID.randomUUID();
+        String adminEmail = "direct-admin-" + uniq + "@example.com";
+        TenantUser admin = new TenantUser(
+                adminId, tenantId, orgId, adminEmail,
+                passwordEncoder.encode("OldAdminPass!11"), "Direct Admin", TenantUserStatus.ACTIVE, now);
+        admin.markEmailVerified(now);
+        tenantUserRepository.save(admin);
+        tenantUserRoleRepository.save(new TenantUserRole(UUID.randomUUID(), tenantId, adminId, RoleConstants.TENANT_ORG_ADMIN));
+
+        // Directly set new primary admin password as Super Admin
+        String pwdResp = mockMvc.perform(post("/api/platform/organizations/" + tenantId + "/admin-password")
+                        .header("Authorization", "Bearer " + superAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "newPassword", "NewAdminPass!99"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tenantId").value(tenantId.toString()))
+                .andExpect(jsonPath("$.adminUserCode").value(admin.getUserCode()))
+                .andReturn().getResponse().getContentAsString();
+
+        String adminUserCode = objectMapper.readTree(pwdResp).get("adminUserCode").asText();
+
+        // Admin signs in immediately using adminUserCode and the newly set password
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "tenantId", tenantId.toString(),
+                                "userId", adminUserCode,
+                                "password", "NewAdminPass!99"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+
+        // Old password no longer works
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "tenantId", tenantId.toString(),
+                                "userId", adminUserCode,
+                                "password", "OldAdminPass!11"
+                        ))))
+                .andExpect(status().isUnauthorized());
+    }
 }

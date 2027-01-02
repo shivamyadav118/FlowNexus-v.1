@@ -49,6 +49,15 @@ public class TenantUser {
     @Column(name = "primary_team_id")
     private UUID primaryTeamId;
 
+    @Column(name = "primary_business_unit_id")
+    private UUID primaryBusinessUnitId;
+
+    @Column(name = "primary_branch_id")
+    private UUID primaryBranchId;
+
+    @Column(name = "primary_location_id")
+    private UUID primaryLocationId;
+
     @Column(name = "designation_id")
     private UUID designationId;
 
@@ -156,6 +165,22 @@ public class TenantUser {
         this.updatedAt = now;
     }
 
+    public void applyPrimaryMembership(
+            UUID departmentId,
+            UUID teamId,
+            UUID businessUnitId,
+            UUID branchId,
+            UUID locationId,
+            Instant now
+    ) {
+        this.primaryDepartmentId = departmentId;
+        this.primaryTeamId = teamId;
+        this.primaryBusinessUnitId = businessUnitId;
+        this.primaryBranchId = branchId;
+        this.primaryLocationId = locationId;
+        this.updatedAt = now == null ? Instant.now() : now;
+    }
+
     public void updateDesignationId(UUID designationId, Instant now) {
         this.designationId = designationId;
         this.updatedAt = now == null ? Instant.now() : now;
@@ -197,6 +222,9 @@ public class TenantUser {
     public TenantUserStatus getStatus() { return status; }
     public UUID getPrimaryDepartmentId() { return primaryDepartmentId; }
     public UUID getPrimaryTeamId() { return primaryTeamId; }
+    public UUID getPrimaryBusinessUnitId() { return primaryBusinessUnitId; }
+    public UUID getPrimaryBranchId() { return primaryBranchId; }
+    public UUID getPrimaryLocationId() { return primaryLocationId; }
     public UUID getDesignationId() { return designationId; }
     public long getTokenVersion() { return tokenVersion; }
     public Instant getCreatedAt() { return createdAt; }

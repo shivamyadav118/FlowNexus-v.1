@@ -46,9 +46,11 @@ export function PlatformLoginPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="login-form">
-          <label className="form-field">
+          <label htmlFor="platform-email" className="form-field">
             <span>Platform Admin Email</span>
             <input
+              id="platform-email"
+              name="email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -58,9 +60,11 @@ export function PlatformLoginPage() {
             />
           </label>
 
-          <label className="form-field">
+          <label htmlFor="platform-password" className="form-field">
             <span>Password</span>
             <input
+              id="platform-password"
+              name="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

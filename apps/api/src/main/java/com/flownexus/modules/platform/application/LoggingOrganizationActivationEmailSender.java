@@ -13,7 +13,7 @@ import java.time.Instant;
  * Logs masked delivery metadata (never the raw activation token or email address).
  */
 @Component
-@Profile({"dev", "test"})
+@Profile({"test", "postgres"})
 public class LoggingOrganizationActivationEmailSender implements OrganizationActivationEmailSender {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingOrganizationActivationEmailSender.class);

@@ -14,7 +14,7 @@ import java.time.Instant;
  * Logs masked delivery metadata (never raw tokens or verification URLs).
  */
 @Component
-@Profile({"dev", "test"})
+@Profile({"test", "postgres"})
 public class LoggingEmailVerificationEmailSender implements EmailVerificationEmailSender {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingEmailVerificationEmailSender.class);

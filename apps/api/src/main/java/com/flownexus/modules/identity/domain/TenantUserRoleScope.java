@@ -103,6 +103,30 @@ public class TenantUserRoleScope {
                 ScopeType.TEAM, null, teamId, null, null, null, null, null, null, grantedBy, now);
     }
 
+    public static TenantUserRoleScope businessUnit(UUID tenantId, UUID roleAssignmentId, UUID businessUnitId, UUID grantedBy, Instant now) {
+        if (businessUnitId == null) {
+            throw new IllegalArgumentException("businessUnitId is required for BUSINESS_UNIT scope");
+        }
+        return new TenantUserRoleScope(UUID.randomUUID(), tenantId, roleAssignmentId, ScopeStatus.ACTIVE,
+                ScopeType.BUSINESS_UNIT, null, null, businessUnitId, null, null, null, null, null, grantedBy, now);
+    }
+
+    public static TenantUserRoleScope branch(UUID tenantId, UUID roleAssignmentId, UUID branchId, UUID grantedBy, Instant now) {
+        if (branchId == null) {
+            throw new IllegalArgumentException("branchId is required for BRANCH scope");
+        }
+        return new TenantUserRoleScope(UUID.randomUUID(), tenantId, roleAssignmentId, ScopeStatus.ACTIVE,
+                ScopeType.BRANCH, null, null, null, branchId, null, null, null, null, grantedBy, now);
+    }
+
+    public static TenantUserRoleScope location(UUID tenantId, UUID roleAssignmentId, UUID locationId, UUID grantedBy, Instant now) {
+        if (locationId == null) {
+            throw new IllegalArgumentException("locationId is required for LOCATION scope");
+        }
+        return new TenantUserRoleScope(UUID.randomUUID(), tenantId, roleAssignmentId, ScopeStatus.ACTIVE,
+                ScopeType.LOCATION, null, null, null, null, locationId, null, null, null, grantedBy, now);
+    }
+
     public static TenantUserRoleScope assignedOnly(UUID tenantId, UUID roleAssignmentId, UUID grantedBy, Instant now) {
         return new TenantUserRoleScope(UUID.randomUUID(), tenantId, roleAssignmentId, ScopeStatus.ACTIVE,
                 ScopeType.ASSIGNED_ONLY, null, null, null, null, null, null, null, null, grantedBy, now);

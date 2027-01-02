@@ -16,5 +16,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
 
     List<AuditEvent> findByTenantIdOrderByOccurredAtDesc(UUID tenantId);
 
+    List<AuditEvent> findByTenantIdAndScopeOrderByOccurredAtDesc(UUID tenantId, AuditScope scope);
+
     List<AuditEvent> findByScopeOrderByOccurredAtDesc(AuditScope scope);
 }

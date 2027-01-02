@@ -1,6 +1,7 @@
 package com.flownexus.modules.workflowruntime.application;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flownexus.modules.audit.application.AuditService;
 import com.flownexus.modules.identity.application.IdentityUserService;
@@ -22,7 +23,11 @@ import com.flownexus.modules.workflowruntime.infrastructure.WorkflowInstanceRepo
 import com.flownexus.modules.workflowruntime.infrastructure.WorkflowParallelBranchRepository;
 import com.flownexus.modules.workflowruntime.infrastructure.WorkflowTaskRepository;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
+import com.flownexus.sharedkernel.operations.OperationBindingPort;
+import com.flownexus.sharedkernel.operations.WorkflowOperationInvocationOutcome;
+import com.flownexus.sharedkernel.operations.WorkflowOperationInvocationRequest;
 import com.flownexus.sharedkernel.security.RoleConstants;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +50,7 @@ public class WorkflowRuntimeService {
     private final AuditService auditService;
     private final SlaService slaService;
     private final NotificationService notificationService;
+    private final ObjectProvider<OperationBindingPort> operationBindingPortProvider;
     private final ObjectMapper objectMapper;
 
     public WorkflowRuntimeService(WorkflowInstanceRepository instanceRepo,
@@ -58,6 +64,7 @@ public class WorkflowRuntimeService {
                                   AuditService auditService,
                                   SlaService slaService,
                                   NotificationService notificationService,
+                                  ObjectProvider<OperationBindingPort> operationBindingPortProvider,
                                   ObjectMapper objectMapper) {
         this.instanceRepo = instanceRepo;
         this.taskRepo = taskRepo;
@@ -70,6 +77,7 @@ public class WorkflowRuntimeService {
         this.auditService = auditService;
         this.slaService = slaService;
         this.notificationService = notificationService;
+        this.operationBindingPortProvider = operationBindingPortProvider;
         this.objectMapper = objectMapper;
     }
 
@@ -309,6 +317,9 @@ public class WorkflowRuntimeService {
         }
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
         verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, false);
+        if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
+            throw new IllegalStateException("Only IN_PROGRESS instances can be rejected.");
+        }
         String actorRole = primaryRole(actorRoles);
         task.complete(actorId, comment);
         taskRepo.save(task);
@@ -378,6 +389,7 @@ public class WorkflowRuntimeService {
                         tenantId, instance.getId(), null, actorId, "COMPLETED", null));
                 notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
                         "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
+                recordWorkflowOutcomeOutbox(tenantId, instance, "APPROVED", null);
             }
         } else {
             Optional<WorkflowPhase> nextPhase = findNextSequentialPhase(tenantId, phases, task.getPhaseId());
@@ -390,6 +402,7 @@ public class WorkflowRuntimeService {
                         tenantId, instance.getId(), null, actorId, "COMPLETED", null));
                 notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
                         "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
+                recordWorkflowOutcomeOutbox(tenantId, instance, "APPROVED", null);
             }
         }
 
@@ -412,6 +425,9 @@ public class WorkflowRuntimeService {
                 .orElseThrow(() -> new ResourceNotFoundException("WorkflowInstance not found: " + instanceId));
         WorkflowTask task = requireTask(tenantId, instanceId, taskId);
         verifyTaskActionAuthorization(tenantId, task, actorId, actorRoles, false);
+        if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
+            throw new IllegalStateException("Only IN_PROGRESS instances can be rejected.");
+        }
         String actorRole = primaryRole(actorRoles);
 
         instance.reject(reasonCode, explanation);
@@ -441,6 +457,7 @@ public class WorkflowRuntimeService {
 
         notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), task.getId(),
                 "INSTANCE_REJECTED", "Workflow Rejected", "Your workflow instance was rejected: " + msg);
+        recordWorkflowOutcomeOutbox(tenantId, instance, "REJECTED", msg);
         auditService.recordTenantEvent(tenantId, organizationId, actorId, actorRole,
                 "WORKFLOW_INSTANCE", instance.getId().toString(), "REJECT", "API", msg);
         return instance;
@@ -495,6 +512,8 @@ public class WorkflowRuntimeService {
         WorkflowTask reopened = taskRepo.save(new WorkflowTask(
                 tenantId, instance.getId(), currentPhase.getId(),
                 currentPhase.getTargetDepartmentId(), currentPhase.getTargetRoleCode()));
+        slaService.startTaskSla(tenantId, instance.getOrganizationId(),
+                instance.getId(), reopened.getId(), currentPhase.getId(), Instant.now());
 
         historyRepo.save(new WorkflowInstanceHistory(
                 tenantId, instance.getId(), reopened.getId(), actorId, "RESUBMITTED", null));
@@ -531,6 +550,7 @@ public class WorkflowRuntimeService {
 
         notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
                 "INSTANCE_CANCELLED", "Workflow Cancelled", "Your workflow instance was cancelled: " + msg);
+        recordWorkflowOutcomeOutbox(tenantId, instance, "CANCELLED", msg);
         auditService.recordTenantEvent(tenantId, organizationId, actorId,
                 isOrgAdmin ? RoleConstants.TENANT_ORG_ADMIN : RoleConstants.TENANT_EMPLOYEE,
                 "WORKFLOW_INSTANCE", instance.getId().toString(), "CANCEL", "API", msg);
@@ -688,8 +708,38 @@ public class WorkflowRuntimeService {
         throw new IllegalArgumentException("Unsupported resolution: " + resolution + " (expected RESUME or RESTART_EXPIRED)");
     }
 
+    /**
+     * Retries or resumes execution of an IN_PROGRESS workflow instance whose current phase
+     * is a BUSINESS_OPERATION node (safe for both authorized user invocation and background retry).
+     * Never elevates permissions: OperationBindingService revalidates the original initiator identity.
+     */
+    public WorkflowInstance retryOperationNode(UUID tenantId, UUID instanceId, UUID triggeredByActorId) {
+        WorkflowInstance instance = instanceRepo.findByIdAndTenantIdForUpdate(instanceId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowInstance not found: " + instanceId));
+        if (instance.getStatus() != InstanceStatus.IN_PROGRESS) {
+            throw new IllegalStateException("Only IN_PROGRESS workflow instances can execute operation nodes.");
+        }
+        if (instance.isPausedDuringSuspension()) {
+            throw new IllegalStateException("Cannot execute operation node while workflow instance is paused for org suspension.");
+        }
+        UUID currentPhaseId = instance.getCurrentPhaseId();
+        if (currentPhaseId == null) {
+            throw new IllegalStateException("Workflow instance has no active current phase.");
+        }
+        List<WorkflowPhase> phases = definitionService.listPhases(tenantId, instance.getWorkflowVersionId());
+        WorkflowPhase phase = phases.stream()
+                .filter(p -> p.getId().equals(currentPhaseId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Current phase not found on pinned version."));
+        if (phase.getNodeType() != NodeType.BUSINESS_OPERATION) {
+            throw new IllegalStateException("Current workflow phase is not a BUSINESS_OPERATION node.");
+        }
+        executeBusinessOperationPhase(tenantId, instance, phases, phase, triggeredByActorId);
+        return instance;
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
-    // ROUTING ENGINE HELPERS (Linear, Condition, Parallel Split/Join)
+    // ROUTING ENGINE HELPERS (Linear, Condition, Parallel Split/Join, Business Ops)
     // ─────────────────────────────────────────────────────────────────────────
 
     private void enterPhase(UUID tenantId, WorkflowInstance instance, List<WorkflowPhase> phases,
@@ -712,7 +762,8 @@ public class WorkflowRuntimeService {
                     throw new IllegalStateException("CONDITION phase has no configured condition: " + phase.getId());
                 }
                 WorkflowCondition cond = conds.get(0);
-                boolean matched = conditionEvaluator.evaluate(cond.getExpression(), instance.getFormDataJson());
+                boolean matched = conditionEvaluator.evaluate(
+                        cond.getExpression(), instance.getFormDataJson(), instance.getExecutionVariablesJson());
                 UUID nextId = matched ? cond.getTruePhaseId() : cond.getFalsePhaseId();
                 WorkflowPhase target = phases.stream()
                         .filter(p -> p.getId().equals(nextId))
@@ -720,6 +771,7 @@ public class WorkflowRuntimeService {
                         .orElseThrow(() -> new IllegalStateException("Condition target phase not found: " + nextId));
                 enterPhase(tenantId, instance, phases, target, actorId);
             }
+            case BUSINESS_OPERATION -> executeBusinessOperationPhase(tenantId, instance, phases, phase, actorId);
             case PARALLEL_SPLIT -> {
                 List<WorkflowPhase> branchPhases = new ArrayList<>();
                 UUID joinPhaseId = null;
@@ -763,6 +815,7 @@ public class WorkflowRuntimeService {
                         tenantId, instance.getId(), null, actorId, "COMPLETED", null));
                 notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
                         "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
+                recordWorkflowOutcomeOutbox(tenantId, instance, "APPROVED", null);
             }
             default -> {
                 Optional<WorkflowPhase> next = findNextSequentialPhase(tenantId, phases, phase.getId());
@@ -773,6 +826,194 @@ public class WorkflowRuntimeService {
                     instanceRepo.save(instance);
                 }
             }
+        }
+    }
+
+    private void executeBusinessOperationPhase(
+            UUID tenantId,
+            WorkflowInstance instance,
+            List<WorkflowPhase> phases,
+            WorkflowPhase phase,
+            UUID triggeredByActorId
+    ) {
+        instance.advanceToPhase(phase.getId());
+        instanceRepo.save(instance);
+
+        String workflowNodeId = resolveWorkflowNodeId(phase);
+        Map<String, Object> mergedVariables = mergeWorkflowVariables(
+                instance.getFormDataJson(), instance.getExecutionVariablesJson());
+        List<Map<String, Object>> evaluations = parseEvaluationList(instance.getOperationEvaluationsJson());
+        int executionSequence = (int) evaluations.stream()
+                .filter(e -> phase.getId().toString().equals(e.get("phaseId")))
+                .count() + 1;
+
+        WorkflowOperationInvocationOutcome outcome = operationBindingPortProvider.getObject().executeBoundOperation(
+                new WorkflowOperationInvocationRequest(
+                        tenantId,
+                        instance.getOrganizationId(),
+                        instance.getWorkflowDefinitionId(),
+                        instance.getWorkflowVersionId(),
+                        instance.getId(),
+                        phase.getId(),
+                        workflowNodeId,
+                        instance.getRequesterId(),
+                        triggeredByActorId,
+                        executionSequence,
+                        null,
+                        mergedVariables
+                )
+        );
+
+        if (!outcome.success()) {
+            String msg = outcome.errorMessage() != null
+                    ? outcome.errorMessage()
+                    : ("Business operation " + outcome.operationCode() + " failed");
+            if ("NOT_FOUND".equals(outcome.errorCode())) {
+                throw new ResourceNotFoundException(msg);
+            }
+            if ("VALIDATION_ERROR".equals(outcome.errorCode())) {
+                throw new IllegalArgumentException(msg);
+            }
+            throw new IllegalStateException(msg);
+        }
+
+        Map<String, Object> currentExecVars = parseJsonMap(instance.getExecutionVariablesJson());
+        for (var entry : outcome.mappedOutputs().entrySet()) {
+            putNestedVariable(currentExecVars, entry.getKey(), entry.getValue());
+        }
+
+        Map<String, Object> evalRecord = new LinkedHashMap<>();
+        evalRecord.put("phaseId", phase.getId().toString());
+        evalRecord.put("workflowNodeId", workflowNodeId);
+        evalRecord.put("bindingId", outcome.bindingId().toString());
+        evalRecord.put("executionId", outcome.executionId().toString());
+        evalRecord.put("operationCode", outcome.operationCode());
+        evalRecord.put("contractVersion", outcome.contractVersion());
+        evalRecord.put("executionMode", "READ_ONLY");
+        evalRecord.put("reservationCreated", false);
+        evalRecord.put("idempotentReplay", outcome.idempotentReplay());
+        evalRecord.put("evaluatedAt", outcome.evaluatedAt().toString());
+        evalRecord.put("mappedVariables", List.copyOf(outcome.mappedOutputs().keySet()));
+        evaluations.add(evalRecord);
+
+        instance.updateExecutionVariables(serializeJson(currentExecVars), serializeJson(evaluations));
+        instanceRepo.save(instance);
+
+        UUID historyActor = triggeredByActorId != null ? triggeredByActorId : instance.getRequesterId();
+        historyRepo.save(new WorkflowInstanceHistory(
+                tenantId,
+                instance.getId(),
+                null,
+                historyActor,
+                "OPERATION_EXECUTED",
+                outcome.operationCode() + " v" + outcome.contractVersion()
+                        + " executionId=" + outcome.executionId()
+                        + " evaluatedAt=" + outcome.evaluatedAt()
+                        + " replay=" + outcome.idempotentReplay()
+        ));
+        auditService.recordTenantEvent(
+                tenantId,
+                instance.getOrganizationId(),
+                historyActor,
+                RoleConstants.TENANT_EMPLOYEE,
+                "WORKFLOW_INSTANCE",
+                instance.getId().toString(),
+                "WORKFLOW_OPERATION_EXECUTED",
+                "WORKFLOW_RUNTIME",
+                "op=" + outcome.operationCode() + ",node=" + workflowNodeId + ",exec=" + outcome.executionId()
+        );
+
+        Optional<WorkflowPhase> next = findNextSequentialPhase(tenantId, phases, phase.getId());
+        if (next.isPresent()) {
+            enterPhase(tenantId, instance, phases, next.get(), triggeredByActorId);
+        } else {
+            instance.complete();
+            instanceRepo.save(instance);
+            slaService.completeInstanceSlas(tenantId, instance.getId());
+            historyRepo.save(new WorkflowInstanceHistory(
+                    tenantId, instance.getId(), null, historyActor, "COMPLETED", null));
+            notificationService.notifyUser(tenantId, instance.getRequesterId(), instance.getId(), null,
+                    "INSTANCE_COMPLETED", "Workflow Completed", "Your workflow instance has completed.");
+            recordWorkflowOutcomeOutbox(tenantId, instance, "APPROVED", null);
+        }
+    }
+
+    private String resolveWorkflowNodeId(WorkflowPhase phase) {
+        String cfg = phase.getConfigJson();
+        if (cfg != null && !cfg.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(cfg);
+                if (root != null && root.hasNonNull("workflowNodeId")) {
+                    String explicit = root.get("workflowNodeId").asText("").trim();
+                    if (!explicit.isEmpty()) {
+                        return explicit;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to phase UUID below
+            }
+        }
+        return phase.getId().toString();
+    }
+
+    private Map<String, Object> mergeWorkflowVariables(String formDataJson, String executionVariablesJson) {
+        Map<String, Object> merged = new LinkedHashMap<>(parseJsonMap(formDataJson));
+        merged.putAll(parseJsonMap(executionVariablesJson));
+        return Collections.unmodifiableMap(merged);
+    }
+
+    private Map<String, Object> parseJsonMap(String json) {
+        if (json == null || json.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            return parsed == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid workflow variable JSON payload", ex);
+        }
+    }
+
+    private List<Map<String, Object>> parseEvaluationList(String json) {
+        if (json == null || json.isBlank()) {
+            return new ArrayList<>();
+        }
+        try {
+            List<Map<String, Object>> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            return parsed == null ? new ArrayList<>() : new ArrayList<>(parsed);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid operation evaluations JSON payload", ex);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void putNestedVariable(Map<String, Object> root, String keyPath, Object value) {
+        if (!keyPath.contains(".")) {
+            root.put(keyPath, value);
+            return;
+        }
+        String[] parts = keyPath.split("\\.");
+        Map<String, Object> current = root;
+        for (int i = 0; i < parts.length - 1; i++) {
+            Object existing = current.get(parts[i]);
+            if (existing instanceof Map<?, ?> existingMap) {
+                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) existingMap);
+                current.put(parts[i], copy);
+                current = copy;
+            } else {
+                Map<String, Object> child = new LinkedHashMap<>();
+                current.put(parts[i], child);
+                current = child;
+            }
+        }
+        current.put(parts[parts.length - 1], value);
+    }
+
+    private String serializeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to serialize workflow execution variables", ex);
         }
     }
 
@@ -935,6 +1176,20 @@ public class WorkflowRuntimeService {
             return;
         }
         verifyQueueEligibility(tenantId, task, actorId, actorRoles);
+    }
+
+    private void recordWorkflowOutcomeOutbox(UUID tenantId, WorkflowInstance instance, String outcome, String detail) {
+        String safeDetail = detail == null ? "" : detail.replace("\"", "'");
+        String payload = "{\"instanceId\":\"" + instance.getId()
+                + "\",\"outcome\":\"" + outcome
+                + "\",\"detail\":\"" + safeDetail + "\"}";
+        notificationService.recordOutboxEvent(
+                tenantId,
+                com.flownexus.modules.workflowruntime.api.WorkflowOutcomeEvent.AGGREGATE_TYPE,
+                instance.getId(),
+                com.flownexus.modules.workflowruntime.api.WorkflowOutcomeEvent.EVENT_TYPE,
+                payload
+        );
     }
 
     private static String primaryRole(Set<String> roles) {

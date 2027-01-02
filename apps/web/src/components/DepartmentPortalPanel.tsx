@@ -224,18 +224,20 @@ export function DepartmentPortalPanel({
             </button>
           </div>
           <form onSubmit={handleCreateDeptWorkflow} className="form-grid" style={{ marginBottom: 14 }}>
-            <label className="form-field">
+            <label htmlFor="dept-wf-name" className="form-field">
               <span>New Workflow Name *</span>
               <input
+                id="dept-wf-name"
+                name="wfName"
                 value={wfName}
                 onChange={(e) => setWfName(e.target.value)}
                 placeholder={`e.g. ${data.department.name} Approval`}
                 required
               />
             </label>
-            <label className="form-field">
+            <label htmlFor="dept-wf-target" className="form-field">
               <span>Assign / Route Department</span>
-              <select value={wfTargetDeptId} onChange={(e) => setWfTargetDeptId(e.target.value)}>
+              <select id="dept-wf-target" name="wfTargetDeptId" value={wfTargetDeptId} onChange={(e) => setWfTargetDeptId(e.target.value)}>
                 {allDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} {d.id === departmentId ? '(Current)' : '(Nested / Downstream)'}
@@ -243,9 +245,11 @@ export function DepartmentPortalPanel({
                 ))}
               </select>
             </label>
-            <label className="form-field" style={{ gridColumn: '1 / -1' }}>
+            <label htmlFor="dept-wf-desc" className="form-field" style={{ gridColumn: '1 / -1' }}>
               <span>Description</span>
               <input
+                id="dept-wf-desc"
+                name="wfDesc"
                 value={wfDesc}
                 onChange={(e) => setWfDesc(e.target.value)}
                 placeholder="Describe what this department workflow does..."

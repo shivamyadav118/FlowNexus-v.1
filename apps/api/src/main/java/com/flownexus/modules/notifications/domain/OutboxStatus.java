@@ -1,5 +1,9 @@
 package com.flownexus.modules.notifications.domain;
 
 public enum OutboxStatus {
-    PENDING, PUBLISHED, FAILED
+    PENDING,
+    IN_FLIGHT,
+    DISPATCHED,
+    RETRY_SCHEDULED,
+    DEAD_LETTER
 }

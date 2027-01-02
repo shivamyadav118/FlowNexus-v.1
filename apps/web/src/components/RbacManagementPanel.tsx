@@ -160,9 +160,11 @@ export function RbacManagementPanel({
       <div className="card">
         <div className="card-title"><span>Create Custom Role</span></div>
         <form onSubmit={handleCreateRole} className="form-grid">
-          <label className="form-field">
+          <label htmlFor="rbac-role-code" className="form-field">
             <span>Role Code *</span>
             <input
+              id="rbac-role-code"
+              name="roleCode"
               aria-label="Custom role code"
               placeholder="e.g. FINANCE_REVIEWER"
               value={roleCode}
@@ -171,9 +173,11 @@ export function RbacManagementPanel({
               required
             />
           </label>
-          <label className="form-field">
+          <label htmlFor="rbac-role-name" className="form-field">
             <span>Role Name *</span>
             <input
+              id="rbac-role-name"
+              name="roleName"
               aria-label="Custom role name"
               placeholder="e.g. Finance Reviewer"
               value={roleName}
@@ -182,9 +186,11 @@ export function RbacManagementPanel({
               required
             />
           </label>
-          <label className="form-field" style={{ gridColumn: '1 / -1' }}>
+          <label htmlFor="rbac-role-desc" className="form-field" style={{ gridColumn: '1 / -1' }}>
             <span>Description</span>
             <input
+              id="rbac-role-desc"
+              name="roleDesc"
               aria-label="Custom role description"
               placeholder="Optional description..."
               value={roleDesc}
@@ -196,8 +202,10 @@ export function RbacManagementPanel({
             <div className="kpi-label" style={{ marginBottom: 6 }}>Permissions</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
               {permissions.map((p) => (
-                <label key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                <label key={p.id} htmlFor={`rbac-perm-${p.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
                   <input
+                    id={`rbac-perm-${p.id}`}
+                    name={`perm_${p.code}`}
                     type="checkbox"
                     checked={selectedPerms.includes(p.code)}
                     onChange={() => togglePerm(p.code)}
@@ -220,9 +228,11 @@ export function RbacManagementPanel({
       <div className="card">
         <div className="card-title"><span>Assign Role to Employee</span></div>
         <form onSubmit={handleAssignRole} className="form-grid">
-          <label className="form-field">
+          <label htmlFor="rbac-target-user" className="form-field">
             <span>Employee *</span>
             <select
+              id="rbac-target-user"
+              name="targetUserId"
               aria-label="Select employee for role assignment"
               value={targetUserId}
               onChange={(e) => setTargetUserId(e.target.value)}
@@ -237,9 +247,11 @@ export function RbacManagementPanel({
               ))}
             </select>
           </label>
-          <label className="form-field">
+          <label htmlFor="rbac-assign-role" className="form-field">
             <span>Role *</span>
             <select
+              id="rbac-assign-role"
+              name="assignRoleCode"
               aria-label="Select role to assign"
               value={assignRoleCode}
               onChange={(e) => setAssignRoleCode(e.target.value)}
@@ -253,9 +265,11 @@ export function RbacManagementPanel({
               ))}
             </select>
           </label>
-          <label className="form-field">
+          <label htmlFor="rbac-assign-dept" className="form-field">
             <span>Department Scope (optional)</span>
             <select
+              id="rbac-assign-dept"
+              name="assignDeptId"
               aria-label="Select department scope"
               value={assignDeptId}
               onChange={(e) => setAssignDeptId(e.target.value)}

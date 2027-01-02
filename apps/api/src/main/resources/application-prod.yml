@@ -1,0 +1,12 @@
+flownexus:
+  mail:
+    provider: brevo
+    from: ${MAIL_FROM:}
+    from-name: ${MAIL_FROM_NAME:FlowNexus}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
+      base-url: ${BREVO_BASE_URL:https://api.brevo.com}
+      connect-timeout-ms: ${BREVO_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${BREVO_READ_TIMEOUT_MS:10000}
+      max-retries: ${BREVO_MAX_RETRIES:3}
+      retry-backoff-ms: ${BREVO_RETRY_BACKOFF_MS:500}

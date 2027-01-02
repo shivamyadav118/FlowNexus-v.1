@@ -148,6 +148,16 @@ public class WorkflowRuntimeController {
                                 req.category(), req.explanation()));
         }
 
+        @PostMapping("/{id}/retry-operation")
+        public ResponseEntity<WorkflowInstance> retryOperation(
+                        @AuthenticationPrincipal AuthenticatedPrincipal principal,
+                        @PathVariable UUID id) {
+                WorkflowInstance instance = service.getInstance(
+                                principal.tenantId(), id, principal.actorId(), principal.roles());
+                return ResponseEntity.ok(service.retryOperationNode(
+                                principal.tenantId(), instance.getId(), principal.actorId()));
+        }
+
         @GetMapping("/paused")
         @PreAuthorize("hasAuthority('SCOPE_TENANT') and hasAuthority('ROLE_TENANT_ORG_ADMIN')")
         public ResponseEntity<List<WorkflowInstance>> listPaused(

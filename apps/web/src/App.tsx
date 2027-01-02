@@ -21,6 +21,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/reset-password" element={<LoginPage />} />
       <Route path="/activate-organization" element={<ActivateOrganizationPage />} />
       <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
       <Route path="/verify-email" element={<VerifyEmailPage />} />

@@ -32,4 +32,6 @@ public interface TenantUserRepository extends JpaRepository<TenantUser, UUID> {
     List<TenantUser> findByTenantIdAndPrimaryDepartmentIdIn(UUID tenantId, List<UUID> departmentIds);
 
     boolean existsByTenantIdAndDesignationIdAndStatus(UUID tenantId, UUID designationId, TenantUserStatus status);
+
+    boolean existsByUserCode(String userCode);
 }

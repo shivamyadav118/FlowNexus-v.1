@@ -4,14 +4,24 @@ import com.flownexus.modules.audit.application.AuditService;
 import com.flownexus.modules.identity.application.IdentityUserService;
 import com.flownexus.modules.identity.domain.TenantUser;
 import com.flownexus.modules.identity.domain.TenantUserStatus;
+import com.flownexus.modules.organization.domain.BusinessUnit;
+import com.flownexus.modules.organization.domain.BusinessUnitStatus;
+import com.flownexus.modules.organization.domain.Department;
+import com.flownexus.modules.organization.domain.DepartmentStatus;
 import com.flownexus.modules.organization.domain.Designation;
 import com.flownexus.modules.organization.domain.EmployeeDesignationHistory;
+import com.flownexus.modules.organization.domain.Location;
+import com.flownexus.modules.organization.domain.LocationStatus;
 import com.flownexus.modules.organization.domain.MembershipHistory;
 import com.flownexus.modules.organization.domain.OrganizationSettings;
 import com.flownexus.modules.organization.domain.Team;
+import com.flownexus.modules.organization.domain.TeamStatus;
+import com.flownexus.modules.organization.infrastructure.BusinessUnitRepository;
+import com.flownexus.modules.organization.infrastructure.DepartmentLocationRepository;
 import com.flownexus.modules.organization.infrastructure.DepartmentRepository;
 import com.flownexus.modules.organization.infrastructure.DesignationRepository;
 import com.flownexus.modules.organization.infrastructure.EmployeeDesignationHistoryRepository;
+import com.flownexus.modules.organization.infrastructure.LocationRepository;
 import com.flownexus.modules.organization.infrastructure.MembershipHistoryRepository;
 import com.flownexus.modules.organization.infrastructure.OrganizationSettingsRepository;
 import com.flownexus.modules.organization.infrastructure.TeamRepository;
@@ -20,6 +30,9 @@ import com.flownexus.sharedkernel.security.AuthenticatedPrincipal;
 import com.flownexus.sharedkernel.security.AuthorizationEvaluator;
 import com.flownexus.sharedkernel.security.EmployeeDesignationPort;
 import com.flownexus.sharedkernel.security.EmployeeDesignationSnapshot;
+import com.flownexus.sharedkernel.security.EmployeeMembershipPort;
+import com.flownexus.sharedkernel.security.EmployeeMembershipSnapshot;
+import com.flownexus.sharedkernel.security.EmployeeScopeRevocationPort;
 import com.flownexus.sharedkernel.security.ResourceTargetDescriptor;
 import com.flownexus.sharedkernel.security.RoleConstants;
 import org.springframework.security.access.AccessDeniedException;
@@ -40,8 +53,13 @@ public class EmployeeLifecycleService {
 
     private final IdentityUserService identityUserService;
     private final EmployeeDesignationPort employeeDesignationPort;
+    private final EmployeeMembershipPort employeeMembershipPort;
+    private final EmployeeScopeRevocationPort employeeScopeRevocationPort;
     private final DepartmentRepository departmentRepository;
     private final TeamRepository teamRepository;
+    private final BusinessUnitRepository businessUnitRepository;
+    private final LocationRepository locationRepository;
+    private final DepartmentLocationRepository departmentLocationRepository;
     private final DesignationRepository designationRepository;
     private final EmployeeDesignationHistoryRepository designationHistoryRepository;
     private final OrganizationSettingsRepository settingsRepository;
@@ -52,8 +70,13 @@ public class EmployeeLifecycleService {
     public EmployeeLifecycleService(
             IdentityUserService identityUserService,
             EmployeeDesignationPort employeeDesignationPort,
+            EmployeeMembershipPort employeeMembershipPort,
+            EmployeeScopeRevocationPort employeeScopeRevocationPort,
             DepartmentRepository departmentRepository,
             TeamRepository teamRepository,
+            BusinessUnitRepository businessUnitRepository,
+            LocationRepository locationRepository,
+            DepartmentLocationRepository departmentLocationRepository,
             DesignationRepository designationRepository,
             EmployeeDesignationHistoryRepository designationHistoryRepository,
             OrganizationSettingsRepository settingsRepository,
@@ -63,8 +86,13 @@ public class EmployeeLifecycleService {
     ) {
         this.identityUserService = identityUserService;
         this.employeeDesignationPort = employeeDesignationPort;
+        this.employeeMembershipPort = employeeMembershipPort;
+        this.employeeScopeRevocationPort = employeeScopeRevocationPort;
         this.departmentRepository = departmentRepository;
         this.teamRepository = teamRepository;
+        this.businessUnitRepository = businessUnitRepository;
+        this.locationRepository = locationRepository;
+        this.departmentLocationRepository = departmentLocationRepository;
         this.designationRepository = designationRepository;
         this.designationHistoryRepository = designationHistoryRepository;
         this.settingsRepository = settingsRepository;
@@ -352,6 +380,185 @@ public class EmployeeLifecycleService {
     public List<MembershipHistory> getMembershipHistory(UUID tenantId, UUID userId) {
         requireUser(tenantId, userId);
         return membershipHistoryRepository.findByTenantIdAndUserIdOrderByValidFromDesc(tenantId, userId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MembershipHistory> getMembershipHistoryForActor(AuthenticatedPrincipal actor, UUID userId) {
+        TenantUser target = requireUser(actor.tenantId(), userId);
+        if (!actor.actorId().equals(userId)) {
+            enforceScope(actor, actor.tenantId(), target);
+        }
+        return membershipHistoryRepository.findByTenantIdAndUserIdOrderByValidFromDesc(actor.tenantId(), userId);
+    }
+
+    /**
+     * Atomic 10-step employee transfer (LLD-03 / OS-DEC-06):
+     * - Acquires locks in global order.
+     * - Closes previous MembershipHistory and opens a new row.
+     * - Updates TenantUser primary membership.
+     * - Automatically revokes old non-ORGANIZATION scoped role grants (OS-DEC-06).
+     */
+    @Transactional
+    public TenantUser transfer(
+            UUID tenantId,
+            UUID userId,
+            AuthenticatedPrincipal actor,
+            UUID targetDepartmentId,
+            UUID targetTeamId,
+            UUID requestedLocationId,
+            String reason
+    ) {
+        authorizationEvaluator.requireAccess(actor, "ORG_EMPLOYEE_MANAGE", ResourceTargetDescriptor.forOrganization(tenantId));
+        if (targetDepartmentId == null || targetTeamId == null) {
+            throw new IllegalArgumentException("departmentId and teamId are required for employee transfer");
+        }
+
+        // Step 1: Non-locking pre-read
+        EmployeeMembershipSnapshot preRead = employeeMembershipPort.readSnapshot(tenantId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found"));
+        if (!preRead.active()) {
+            throw new IllegalStateException("Deactivated employees cannot be transferred; use reactivation instead.");
+        }
+
+        // Step 2: Global lock order: OrganizationSettings -> BusinessUnit -> Location -> Departments (UUID asc) -> Teams (UUID asc) -> TenantUser
+        settingsRepository.findByTenantIdForUpdate(tenantId);
+
+        Department destDeptPreview = departmentRepository.findByIdAndTenantId(targetDepartmentId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Destination department not found"));
+        if (destDeptPreview.getBusinessUnitId() != null) {
+            BusinessUnit bu = businessUnitRepository.findByIdAndTenantIdForUpdate(destDeptPreview.getBusinessUnitId(), tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Destination Business Unit not found"));
+            if (bu.getStatus() != BusinessUnitStatus.ACTIVE) {
+                throw new IllegalStateException("Cannot transfer employee to an archived Business Unit.");
+            }
+        }
+
+        Location effectiveLocation = null;
+        if (requestedLocationId != null) {
+            effectiveLocation = locationRepository.findByIdAndTenantIdForUpdate(requestedLocationId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Destination location not found"));
+            if (effectiveLocation.getStatus() != LocationStatus.ACTIVE) {
+                throw new IllegalStateException("Cannot transfer employee to an archived location.");
+            }
+        }
+
+        // Lock source/dest departments in ascending UUID order
+        Department destDept = null;
+        TreeSet<UUID> deptIdsToLock = new TreeSet<>();
+        if (preRead.primaryDepartmentId() != null) {
+            deptIdsToLock.add(preRead.primaryDepartmentId());
+        }
+        deptIdsToLock.add(targetDepartmentId);
+        for (UUID dId : deptIdsToLock) {
+            Department locked = departmentRepository.findByIdAndTenantIdForUpdate(dId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + dId));
+            if (dId.equals(targetDepartmentId)) {
+                destDept = locked;
+            }
+        }
+
+        // Lock source/dest teams in ascending UUID order
+        Team destTeam = null;
+        TreeSet<UUID> teamIdsToLock = new TreeSet<>();
+        if (preRead.primaryTeamId() != null) {
+            teamIdsToLock.add(preRead.primaryTeamId());
+        }
+        teamIdsToLock.add(targetTeamId);
+        for (UUID tId : teamIdsToLock) {
+            Team locked = teamRepository.findByIdAndTenantIdForUpdate(tId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Team not found: " + tId));
+            if (tId.equals(targetTeamId)) {
+                destTeam = locked;
+            }
+        }
+
+        // Lock TenantUser last
+        EmployeeMembershipSnapshot lockedUser = employeeMembershipPort.lockEmployeeForTransfer(tenantId, userId);
+
+        // Step 3: Post-lock revalidation
+        if (!lockedUser.active()) {
+            throw new IllegalStateException("Employee is no longer active.");
+        }
+        if (!Objects.equals(preRead.primaryDepartmentId(), lockedUser.primaryDepartmentId())
+                || !Objects.equals(preRead.primaryTeamId(), lockedUser.primaryTeamId())
+                || !Objects.equals(preRead.primaryLocationId(), lockedUser.primaryLocationId())) {
+            throw new IllegalStateException("Employee membership changed concurrently; please retry transfer.");
+        }
+        if (destDept == null || destDept.getStatus() != DepartmentStatus.ACTIVE) {
+            throw new IllegalStateException("Destination department is archived.");
+        }
+        if (destTeam == null || destTeam.getStatus() != TeamStatus.ACTIVE || !destTeam.getDepartmentId().equals(targetDepartmentId)) {
+            throw new IllegalStateException("Destination team must be active and belong to the destination department.");
+        }
+        UUID effectiveLocationId = requestedLocationId != null ? requestedLocationId : destTeam.getLocationId();
+        if (effectiveLocationId != null && effectiveLocation == null) {
+            effectiveLocation = locationRepository.findByIdAndTenantIdForUpdate(effectiveLocationId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Team location not found"));
+            if (effectiveLocation.getStatus() != LocationStatus.ACTIVE) {
+                throw new IllegalStateException("Destination location is archived.");
+            }
+        }
+        if (effectiveLocationId != null) {
+            var deptMappings = departmentLocationRepository.findByTenantIdAndDepartmentId(tenantId, targetDepartmentId);
+            if (!deptMappings.isEmpty() && deptMappings.stream().noneMatch(m -> m.getLocationId().equals(effectiveLocationId))) {
+                throw new IllegalStateException("Selected location is not mapped to the destination department.");
+            }
+        }
+        if (Objects.equals(lockedUser.primaryDepartmentId(), targetDepartmentId)
+                && Objects.equals(lockedUser.primaryTeamId(), targetTeamId)
+                && Objects.equals(lockedUser.primaryLocationId(), effectiveLocationId)) {
+            throw new IllegalStateException("Employee is already assigned to the specified department, team, and location.");
+        }
+
+        UUID effectiveBusinessUnitId = destDept.getBusinessUnitId();
+        UUID effectiveBranchId = effectiveLocation != null ? effectiveLocation.getBranchId() : null;
+
+        // Step 4-6: Monotonic effectiveNow, close previous open MembershipHistory, flush, insert new row
+        Optional<MembershipHistory> openOpt = membershipHistoryRepository.findCurrentByTenantIdAndUserId(tenantId, userId);
+        Instant effectiveNow = MembershipHistory.computeEffectiveNow(
+                Instant.now(),
+                openOpt.map(MembershipHistory::getValidFrom).orElse(null)
+        );
+        if (openOpt.isPresent()) {
+            MembershipHistory open = openOpt.get();
+            open.close(effectiveNow);
+            membershipHistoryRepository.saveAndFlush(open);
+        }
+        membershipHistoryRepository.save(new MembershipHistory(
+                UUID.randomUUID(),
+                tenantId,
+                userId,
+                targetDepartmentId,
+                targetTeamId,
+                effectiveBusinessUnitId,
+                effectiveBranchId,
+                effectiveLocationId,
+                effectiveNow,
+                actor.actorId(),
+                reason != null && !reason.isBlank() ? reason.trim() : "Employee organizational transfer"
+        ));
+
+        // Step 7: Update TenantUser primary membership
+        employeeMembershipPort.applyPrimaryMembership(
+                tenantId, userId, targetDepartmentId, targetTeamId,
+                effectiveBusinessUnitId, effectiveBranchId, effectiveLocationId, effectiveNow
+        );
+
+        // Step 8: Revoke old non-ORGANIZATION scoped grants (OS-DEC-06)
+        int revokedScopes = employeeScopeRevocationPort.revokeNonOrgScopesForUser(tenantId, userId);
+
+        TenantUser updated = requireUser(tenantId, userId);
+
+        // Step 9: Audit events
+        auditService.recordTenantEvent(tenantId, updated.getOrganizationId(), actor.actorId(), primaryRole(actor),
+                "TenantUser", userId.toString(), "EMPLOYEE_TRANSFERRED", "EMPLOYEE_API",
+                "fromDept=" + lockedUser.primaryDepartmentId() + ",toDept=" + targetDepartmentId + ",toTeam=" + targetTeamId);
+        if (revokedScopes > 0) {
+            auditService.recordTenantEvent(tenantId, updated.getOrganizationId(), actor.actorId(), primaryRole(actor),
+                    "TenantUser", userId.toString(), "ROLE_SCOPES_REVOKED_ON_TRANSFER", "EMPLOYEE_API",
+                    "revokedCount=" + revokedScopes);
+        }
+        return updated;
     }
 
     private TenantUser requireUser(UUID tenantId, UUID userId) {

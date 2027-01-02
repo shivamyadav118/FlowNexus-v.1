@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ApiError,
   forgotPassword,
@@ -14,20 +14,34 @@ type OrgLoginView = 'IDENTIFY_ORG' | 'CREDENTIALS' | 'FORGOT_PASSWORD' | 'RESET_
 export function LoginPage() {
   const { session, isAuthenticated, homeRoute, loginTenant } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const urlResetToken = (searchParams.get('token') ?? searchParams.get('resetToken') ?? '').trim();
 
-  const [view, setView] = useState<OrgLoginView>('IDENTIFY_ORG');
+  const [view, setView] = useState<OrgLoginView>(() => (urlResetToken ? 'RESET_PASSWORD' : 'IDENTIFY_ORG'));
   const [orgCode, setOrgCode] = useState('');
   const [identifiedOrg, setIdentifiedOrg] = useState<IdentifyOrganizationResponse | null>(null);
   const [userId, setUserId] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [resetToken, setResetToken] = useState('');
+  const [resetToken, setResetToken] = useState(urlResetToken);
   const [newPassword, setNewPassword] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [notice, setNotice] = useState<string | null>(() =>
+    urlResetToken ? 'Reset link verified. Enter and confirm your new password below.' : null
+  );
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (isAuthenticated && session?.scope === 'TENANT') {
+  useEffect(() => {
+    if (urlResetToken) {
+      setResetToken(urlResetToken);
+      setView('RESET_PASSWORD');
+      setNotice('Reset link verified. Enter and confirm your new password below.');
+      setError(null);
+    }
+  }, [urlResetToken]);
+
+  if (isAuthenticated && session?.scope === 'TENANT' && !urlResetToken) {
     return <Navigate to={homeRoute} replace />;
   }
 
@@ -90,14 +104,22 @@ export function LoginPage() {
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (newPassword !== confirmNewPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
     setSubmitting(true);
     try {
       await resetPassword(resetToken.trim(), newPassword);
-      setNotice('Password updated. You may now sign in with your new password.');
+      setNotice('Password updated successfully. You may now sign in with your new password.');
       setPassword('');
       setResetToken('');
       setNewPassword('');
-      setView('CREDENTIALS');
+      setConfirmNewPassword('');
+      setView(identifiedOrg ? 'CREDENTIALS' : 'IDENTIFY_ORG');
+      if (urlResetToken) {
+        navigate('/login', { replace: true });
+      }
     } catch (err) {
       setError(err instanceof ApiError || err instanceof Error ? err.message : 'Invalid or expired reset token.');
     } finally {
@@ -118,9 +140,11 @@ export function LoginPage() {
 
         {view === 'IDENTIFY_ORG' && (
           <form onSubmit={handleIdentifyOrg} className="login-form">
-            <label className="form-field">
+            <label htmlFor="login-org-code" className="form-field">
               <span>Organization ID</span>
               <input
+                id="login-org-code"
+                name="orgCode"
                 type="text"
                 value={orgCode}
                 onChange={(e) => setOrgCode(e.target.value.toUpperCase())}
@@ -163,9 +187,11 @@ export function LoginPage() {
               </button>
             </div>
 
-            <label className="form-field">
+            <label htmlFor="login-user-id" className="form-field">
               <span>User ID</span>
               <input
+                id="login-user-id"
+                name="userId"
                 type="text"
                 value={userId}
                 onChange={(e) => setUserId(e.target.value)}
@@ -175,9 +201,11 @@ export function LoginPage() {
               />
             </label>
 
-            <label className="form-field">
+            <label htmlFor="login-password" className="form-field">
               <span>Password</span>
               <input
+                id="login-password"
+                name="password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -226,9 +254,11 @@ export function LoginPage() {
               </button>
             </div>
 
-            <label className="form-field">
+            <label htmlFor="forgot-email" className="form-field">
               <span>Work Email</span>
               <input
+                id="forgot-email"
+                name="forgotEmail"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -249,28 +279,49 @@ export function LoginPage() {
           </form>
         )}
 
-        {view === 'RESET_PASSWORD' && identifiedOrg && (
+        {view === 'RESET_PASSWORD' && (
           <form onSubmit={handleResetPassword} className="login-form">
             {notice && <div className="login-notice">{notice}</div>}
 
-            <label className="form-field">
-              <span>Reset Token</span>
-              <input
-                type="text"
-                value={resetToken}
-                onChange={(e) => setResetToken(e.target.value)}
-                placeholder="Paste reset token"
-                required
-              />
-            </label>
+            {!urlResetToken && (
+              <label htmlFor="reset-token" className="form-field">
+                <span>Reset Token</span>
+                <input
+                  id="reset-token"
+                  name="resetToken"
+                  type="text"
+                  value={resetToken}
+                  onChange={(e) => setResetToken(e.target.value)}
+                  placeholder="Paste reset token"
+                  required
+                />
+              </label>
+            )}
 
-            <label className="form-field">
+            <label htmlFor="reset-new-password" className="form-field">
               <span>New Password</span>
               <input
+                id="reset-new-password"
+                name="newPassword"
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Enter new password"
+                minLength={8}
+                required
+              />
+            </label>
+
+            <label htmlFor="reset-confirm-password" className="form-field">
+              <span>Confirm New Password</span>
+              <input
+                id="reset-confirm-password"
+                name="confirmNewPassword"
+                type="password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                minLength={8}
                 required
               />
             </label>
@@ -286,7 +337,16 @@ export function LoginPage() {
             </button>
 
             <div className="login-footer-links">
-              <button type="button" className="link-btn" onClick={() => setView('CREDENTIALS')}>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setView(identifiedOrg ? 'CREDENTIALS' : 'IDENTIFY_ORG');
+                  if (urlResetToken) {
+                    navigate('/login', { replace: true });
+                  }
+                }}
+              >
                 Back to sign in
               </button>
             </div>

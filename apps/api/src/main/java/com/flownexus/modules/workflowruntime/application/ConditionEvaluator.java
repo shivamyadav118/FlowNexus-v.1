@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 public class ConditionEvaluator {
 
     private static final Pattern EXPR_PATTERN = Pattern.compile(
-            "^\\s*([a-zA-Z0-9_.-]+)\\s*(>=|<=|!=|==|>|<)\\s*(.+?)\\s*$");
+            "^\\s*([a-zA-Z0-9_.-]+)\\s*(>=|<=|!=|==|>|<)\\s*(-?\\d+(?:\\.\\d+)?|true|false|TRUE|FALSE|\"[^\"]*\"|'[^']*'|[a-zA-Z_][a-zA-Z0-9_.-]*)\\s*$");
 
     private final ObjectMapper objectMapper;
 
@@ -28,6 +28,10 @@ public class ConditionEvaluator {
     }
 
     public boolean evaluate(String expression, String formDataJson) {
+        return evaluate(expression, formDataJson, null);
+    }
+
+    public boolean evaluate(String expression, String formDataJson, String executionVariablesJson) {
         if (expression == null || expression.isBlank()) {
             return false;
         }
@@ -39,16 +43,26 @@ public class ConditionEvaluator {
         String op = m.group(2);
         String rawRhs = m.group(3);
 
-        JsonNode root;
+        com.fasterxml.jackson.databind.node.ObjectNode mergedRoot;
         try {
-            root = (formDataJson == null || formDataJson.isBlank())
+            JsonNode baseNode = (formDataJson == null || formDataJson.isBlank())
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(formDataJson);
+            mergedRoot = baseNode.isObject()
+                    ? ((com.fasterxml.jackson.databind.node.ObjectNode) baseNode).deepCopy()
+                    : objectMapper.createObjectNode();
+
+            if (executionVariablesJson != null && !executionVariablesJson.isBlank()) {
+                JsonNode execNode = objectMapper.readTree(executionVariablesJson);
+                if (execNode != null && execNode.isObject()) {
+                    execNode.fields().forEachRemaining(e -> mergedRoot.set(e.getKey(), e.getValue()));
+                }
+            }
         } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid formDataJson for condition evaluation.", e);
+            throw new IllegalArgumentException("Invalid workflow variables JSON for condition evaluation.", e);
         }
 
-        JsonNode fieldNode = root.get(fieldKey);
+        JsonNode fieldNode = resolveJsonField(mergedRoot, fieldKey);
         if (fieldNode == null || fieldNode.isNull()) {
             return false;
         }
@@ -88,6 +102,27 @@ public class ConditionEvaluator {
             case "!=" -> !lhsStr.equals(rhsStr);
             default -> false;
         };
+    }
+
+    private JsonNode resolveJsonField(JsonNode root, String fieldKey) {
+        if (root == null || fieldKey == null) {
+            return null;
+        }
+        JsonNode direct = root.get(fieldKey);
+        if (direct != null) {
+            return direct;
+        }
+        if (!fieldKey.contains(".")) {
+            return null;
+        }
+        JsonNode cur = root;
+        for (String part : fieldKey.split("\\.")) {
+            if (cur == null || !cur.isObject()) {
+                return null;
+            }
+            cur = cur.get(part);
+        }
+        return cur;
     }
 
     private boolean isNumeric(String s) {

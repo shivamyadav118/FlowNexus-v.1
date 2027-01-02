@@ -9,4 +9,5 @@ import java.util.UUID;
 public interface RolePermissionRepository extends JpaRepository<RolePermission, UUID> {
     List<RolePermission> findByRoleId(UUID roleId);
     List<RolePermission> findByRoleIdIn(List<UUID> roleIds);
+    boolean existsByRoleIdAndPermissionId(UUID roleId, UUID permissionId);
 }

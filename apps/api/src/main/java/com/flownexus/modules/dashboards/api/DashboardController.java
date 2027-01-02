@@ -40,6 +40,14 @@ public class DashboardController {
         return ResponseEntity.ok(service.getOrgAdminSummary(principal.tenantId(), principal.actorId()));
     }
 
+    @GetMapping("/api/dashboard/org-admin/performance-series")
+    @PreAuthorize("hasAuthority('SCOPE_TENANT') and (hasAuthority('ROLE_TENANT_ORG_ADMIN') or hasAuthority('ROLE_TENANT_DEPT_MANAGER'))")
+    public ResponseEntity<Map<String, Object>> orgPerformanceSeries(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal) {
+        return ResponseEntity.ok(service.getDepartmentPerformanceSeries(
+                principal.tenantId(), principal.actorId(), principal.roles()));
+    }
+
     @GetMapping("/api/dashboard/dept-manager")
     @PreAuthorize("hasAuthority('SCOPE_TENANT') and hasAuthority('ROLE_TENANT_DEPT_MANAGER')")
     public ResponseEntity<Map<String, Object>> deptManagerSummary(

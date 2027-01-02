@@ -139,9 +139,11 @@ export function VerifyEmailPage() {
         {(viewState === 'PENDING' || viewState === 'FAILED') && (
           <form onSubmit={handleResend} className="login-form" style={{ marginTop: 12 }}>
             <p className="muted-copy">Need a new verification link?</p>
-            <label className="form-field">
+            <label htmlFor="verify-org-code" className="form-field">
               <span>Organization Code</span>
               <input
+                id="verify-org-code"
+                name="orgCode"
                 type="text"
                 value={orgCode}
                 onChange={(e) => setOrgCode(e.target.value.toUpperCase())}
@@ -149,9 +151,11 @@ export function VerifyEmailPage() {
                 required
               />
             </label>
-            <label className="form-field">
+            <label htmlFor="verify-email" className="form-field">
               <span>Work Email</span>
               <input
+                id="verify-email"
+                name="email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

@@ -1,14 +1,20 @@
 package com.flownexus.modules.organization.application;
 
 import com.flownexus.modules.audit.application.AuditService;
+import com.flownexus.modules.organization.domain.BusinessUnit;
+import com.flownexus.modules.organization.domain.BusinessUnitStatus;
 import com.flownexus.modules.organization.domain.Department;
 import com.flownexus.modules.organization.domain.DepartmentStatus;
 import com.flownexus.modules.organization.domain.DesignationStatus;
+import com.flownexus.modules.organization.domain.Location;
+import com.flownexus.modules.organization.domain.LocationStatus;
 import com.flownexus.modules.organization.domain.OrganizationSettings;
 import com.flownexus.modules.organization.domain.Team;
 import com.flownexus.modules.organization.domain.TeamStatus;
+import com.flownexus.modules.organization.infrastructure.BusinessUnitRepository;
 import com.flownexus.modules.organization.infrastructure.DepartmentRepository;
 import com.flownexus.modules.organization.infrastructure.DesignationRepository;
+import com.flownexus.modules.organization.infrastructure.LocationRepository;
 import com.flownexus.modules.organization.infrastructure.OrganizationSettingsRepository;
 import com.flownexus.modules.organization.infrastructure.TeamRepository;
 import com.flownexus.sharedkernel.exception.ResourceNotFoundException;
@@ -38,6 +44,8 @@ public class OrganizationStructureService {
     private final TeamRepository teamRepository;
     private final DesignationRepository designationRepository;
     private final OrganizationSettingsRepository settingsRepository;
+    private final BusinessUnitRepository businessUnitRepository;
+    private final LocationRepository locationRepository;
     private final AuthorizationEvaluator authorizationEvaluator;
     private final AuditService auditService;
 
@@ -46,6 +54,8 @@ public class OrganizationStructureService {
             TeamRepository teamRepository,
             DesignationRepository designationRepository,
             OrganizationSettingsRepository settingsRepository,
+            BusinessUnitRepository businessUnitRepository,
+            LocationRepository locationRepository,
             AuthorizationEvaluator authorizationEvaluator,
             AuditService auditService
     ) {
@@ -53,6 +63,8 @@ public class OrganizationStructureService {
         this.teamRepository = teamRepository;
         this.designationRepository = designationRepository;
         this.settingsRepository = settingsRepository;
+        this.businessUnitRepository = businessUnitRepository;
+        this.locationRepository = locationRepository;
         this.authorizationEvaluator = authorizationEvaluator;
         this.auditService = auditService;
     }
@@ -61,8 +73,22 @@ public class OrganizationStructureService {
 
     @Transactional
     public Department createDepartment(UUID tenantId, UUID organizationId, String name, AuthenticatedPrincipal actor) {
+        return createDepartment(tenantId, organizationId, name, null, actor);
+    }
+
+    @Transactional
+    public Department createDepartment(UUID tenantId, UUID organizationId, String name, UUID businessUnitId, AuthenticatedPrincipal actor) {
+        if (businessUnitId != null) {
+            BusinessUnit bu = businessUnitRepository.findByIdAndTenantIdForUpdate(businessUnitId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Business Unit not found"));
+            if (bu.getStatus() != BusinessUnitStatus.ACTIVE) {
+                throw new IllegalStateException("Cannot attach Department to an archived Business Unit.");
+            }
+        }
         Instant now = Instant.now();
-        Department dept = departmentRepository.save(new Department(UUID.randomUUID(), tenantId, organizationId, name.trim(), now));
+        Department entity = new Department(UUID.randomUUID(), tenantId, organizationId, name.trim(), now);
+        entity.updateBusinessUnit(businessUnitId, now);
+        Department dept = departmentRepository.save(entity);
         invalidateCoreApprovalIfNeeded(tenantId, organizationId, actor, "DEPARTMENT_CREATED");
         auditService.recordTenantEvent(tenantId, organizationId, actor.actorId(), primaryRole(actor),
                 "Department", dept.getId().toString(), "DEPARTMENT_CREATED", "ORGANIZATION_API", null);
@@ -71,6 +97,11 @@ public class OrganizationStructureService {
 
     @Transactional
     public Department renameDepartment(UUID tenantId, UUID departmentId, String name, AuthenticatedPrincipal actor) {
+        return updateDepartment(tenantId, departmentId, name, null, false, actor);
+    }
+
+    @Transactional
+    public Department updateDepartment(UUID tenantId, UUID departmentId, String name, UUID businessUnitId, boolean updateBusinessUnit, AuthenticatedPrincipal actor) {
         Department dept = requireDept(tenantId, departmentId);
         ResourceTargetDescriptor target = ResourceTargetDescriptor.forDepartment(tenantId, departmentId);
         boolean authorized = authorizationEvaluator.hasAccess(actor, "ORG_EMPLOYEE_MANAGE", target)
@@ -79,7 +110,20 @@ public class OrganizationStructureService {
             throw new AccessDeniedException("Access denied to rename department " + departmentId);
         }
         if (!dept.isActive()) throw new IllegalStateException("Cannot rename an archived department");
-        dept.rename(name.trim(), Instant.now());
+        Instant now = Instant.now();
+        if (name != null && !name.isBlank()) {
+            dept.rename(name.trim(), now);
+        }
+        if (updateBusinessUnit) {
+            if (businessUnitId != null) {
+                BusinessUnit bu = businessUnitRepository.findByIdAndTenantIdForUpdate(businessUnitId, tenantId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Business Unit not found"));
+                if (bu.getStatus() != BusinessUnitStatus.ACTIVE) {
+                    throw new IllegalStateException("Cannot attach Department to an archived Business Unit.");
+                }
+            }
+            dept.updateBusinessUnit(businessUnitId, now);
+        }
         Department saved = departmentRepository.save(dept);
         auditService.recordTenantEvent(tenantId, saved.getOrganizationId(), actor.actorId(), primaryRole(actor),
                 "Department", saved.getId().toString(), "DEPARTMENT_RENAMED", "ORGANIZATION_API", null);
@@ -126,10 +170,24 @@ public class OrganizationStructureService {
 
     @Transactional
     public Team createTeam(UUID tenantId, UUID departmentId, String name, AuthenticatedPrincipal actor) {
+        return createTeam(tenantId, departmentId, name, null, actor);
+    }
+
+    @Transactional
+    public Team createTeam(UUID tenantId, UUID departmentId, String name, UUID locationId, AuthenticatedPrincipal actor) {
         Department dept = requireDept(tenantId, departmentId);
         if (!dept.isActive()) throw new IllegalStateException("Cannot create a team in an archived department");
+        if (locationId != null) {
+            Location loc = locationRepository.findByIdAndTenantIdForUpdate(locationId, tenantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Location not found"));
+            if (loc.getStatus() != LocationStatus.ACTIVE) {
+                throw new IllegalStateException("Cannot attach Team to an archived Location.");
+            }
+        }
         Instant now = Instant.now();
-        Team team = teamRepository.save(new Team(UUID.randomUUID(), tenantId, departmentId, name.trim(), now));
+        Team teamEntity = new Team(UUID.randomUUID(), tenantId, departmentId, name.trim(), now);
+        teamEntity.updateLocation(locationId, now);
+        Team team = teamRepository.save(teamEntity);
         invalidateCoreApprovalIfNeeded(tenantId, dept.getOrganizationId(), actor, "TEAM_CREATED");
         auditService.recordTenantEvent(tenantId, dept.getOrganizationId(), actor.actorId(), primaryRole(actor),
                 "Team", team.getId().toString(), "TEAM_CREATED", "ORGANIZATION_API", null);
@@ -138,9 +196,27 @@ public class OrganizationStructureService {
 
     @Transactional
     public Team renameTeam(UUID tenantId, UUID departmentId, UUID teamId, String name, AuthenticatedPrincipal actor) {
+        return updateTeam(tenantId, departmentId, teamId, name, null, false, actor);
+    }
+
+    @Transactional
+    public Team updateTeam(UUID tenantId, UUID departmentId, UUID teamId, String name, UUID locationId, boolean updateLocation, AuthenticatedPrincipal actor) {
         Team team = requireTeam(tenantId, teamId, departmentId);
         if (!team.isActive()) throw new IllegalStateException("Cannot rename an archived team");
-        team.rename(name.trim(), Instant.now());
+        Instant now = Instant.now();
+        if (name != null && !name.isBlank()) {
+            team.rename(name.trim(), now);
+        }
+        if (updateLocation) {
+            if (locationId != null) {
+                Location loc = locationRepository.findByIdAndTenantIdForUpdate(locationId, tenantId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Location not found"));
+                if (loc.getStatus() != LocationStatus.ACTIVE) {
+                    throw new IllegalStateException("Cannot attach Team to an archived Location.");
+                }
+            }
+            team.updateLocation(locationId, now);
+        }
         Team saved = teamRepository.save(team);
         auditService.recordTenantEvent(tenantId, requireDept(tenantId, departmentId).getOrganizationId(),
                 actor.actorId(), primaryRole(actor), "Team", saved.getId().toString(), "TEAM_RENAMED", "ORGANIZATION_API", null);

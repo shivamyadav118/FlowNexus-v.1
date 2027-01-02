@@ -80,10 +80,26 @@ public class EmployeeController {
         ));
     }
 
-    @GetMapping("/employees/{userId}/membership-history")
+    @PostMapping("/employees/{userId}/transfer")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
+    public EmployeeResponse transfer(@PathVariable UUID userId, @Valid @RequestBody TransferRequest req) {
+        var principal = TenantContext.requireTenantPrincipal();
+        return EmployeeResponse.from(employeeService.transfer(
+                principal.tenantId(),
+                userId,
+                principal,
+                req.departmentId(),
+                req.teamId(),
+                req.locationId(),
+                req.reason()
+        ));
+    }
+
+    @GetMapping("/employees/{userId}/membership-history")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
     public List<MembershipResponse> membershipHistory(@PathVariable UUID userId) {
-        return employeeService.getMembershipHistory(TenantContext.requireTenantId(), userId)
+        var principal = TenantContext.requireTenantPrincipal();
+        return employeeService.getMembershipHistoryForActor(principal, userId)
                 .stream().map(MembershipResponse::from).toList();
     }
 
@@ -144,11 +160,35 @@ public class EmployeeController {
             UUID designationId
     ) {}
 
+    public record TransferRequest(
+            @NotNull UUID departmentId,
+            @NotNull UUID teamId,
+            UUID locationId,
+            String reason
+    ) {}
+
     public record AcceptRequest(@NotBlank String token, @NotBlank String password) {}
 
-    public record EmployeeResponse(UUID id, UUID tenantId, String email, String displayName, String status, UUID departmentId, UUID teamId, UUID designationId) {
+    public record EmployeeResponse(
+            UUID id,
+            UUID tenantId,
+            String email,
+            String displayName,
+            String status,
+            UUID departmentId,
+            UUID teamId,
+            UUID businessUnitId,
+            UUID branchId,
+            UUID locationId,
+            UUID designationId
+    ) {
         static EmployeeResponse from(TenantUser u) {
-            return new EmployeeResponse(u.getId(), u.getTenantId(), u.getNormalizedEmail(), u.getDisplayName(), u.getStatus().name(), u.getPrimaryDepartmentId(), u.getPrimaryTeamId(), u.getDesignationId());
+            return new EmployeeResponse(
+                    u.getId(), u.getTenantId(), u.getNormalizedEmail(), u.getDisplayName(),
+                    u.getStatus().name(), u.getPrimaryDepartmentId(), u.getPrimaryTeamId(),
+                    u.getPrimaryBusinessUnitId(), u.getPrimaryBranchId(), u.getPrimaryLocationId(),
+                    u.getDesignationId()
+            );
         }
     }
 
@@ -158,9 +198,24 @@ public class EmployeeController {
         }
     }
 
-    public record MembershipResponse(UUID userId, UUID departmentId, UUID teamId, Instant validFrom, Instant validTo) {
+    public record MembershipResponse(
+            UUID userId,
+            UUID departmentId,
+            UUID teamId,
+            UUID businessUnitId,
+            UUID branchId,
+            UUID locationId,
+            Instant validFrom,
+            Instant validTo,
+            UUID changedBy,
+            String reason
+    ) {
         static MembershipResponse from(MembershipHistory mh) {
-            return new MembershipResponse(mh.getUserId(), mh.getDepartmentId(), mh.getTeamId(), mh.getValidFrom(), mh.getValidTo());
+            return new MembershipResponse(
+                    mh.getUserId(), mh.getDepartmentId(), mh.getTeamId(),
+                    mh.getBusinessUnitId(), mh.getBranchId(), mh.getLocationId(),
+                    mh.getValidFrom(), mh.getValidTo(), mh.getChangedBy(), mh.getReason()
+            );
         }
     }
 }

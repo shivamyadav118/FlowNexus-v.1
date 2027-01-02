@@ -289,9 +289,11 @@ export function EmployeeDashboard() {
             <p className="muted-copy">No published workflows are available in your organization yet.</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 520 }}>
-              <label>
+              <label htmlFor="emp-wf-def">
                 <div className="kpi-label">Workflow Definition</div>
                 <select
+                  id="emp-wf-def"
+                  name="selectedDefId"
                   className="search-input"
                   style={{ width: '100%' }}
                   value={selectedDefId}
@@ -307,11 +309,13 @@ export function EmployeeDashboard() {
 
               {formFields.length > 0 ? (
                 formFields.map((f) => (
-                  <label key={f.id}>
+                  <label key={f.id} htmlFor={`emp-wf-field-${f.fieldKey}`}>
                     <div className="kpi-label">
                       {f.label} {f.required ? '*' : ''}
                     </div>
                     <input
+                      id={`emp-wf-field-${f.fieldKey}`}
+                      name={f.fieldKey}
                       className="search-input"
                       style={{ width: '100%' }}
                       type={f.fieldType === 'number' || f.fieldType === 'amount' ? 'number' : f.fieldType === 'date' ? 'date' : 'text'}
@@ -321,9 +325,11 @@ export function EmployeeDashboard() {
                   </label>
                 ))
               ) : (
-                <label>
+                <label htmlFor="emp-wf-raw-json">
                   <div className="kpi-label">Request Form Data (JSON)</div>
                   <textarea
+                    id="emp-wf-raw-json"
+                    name="rawJsonFallback"
                     className="search-input"
                     style={{ width: '100%', minHeight: 90 }}
                     value={rawJsonFallback}
@@ -361,10 +367,12 @@ export function EmployeeDashboard() {
           <div className="card-title">My Drafts & Sent-Back Requests</div>
           {editingInstance && (
             <div style={{ marginBottom: 16, padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-              <div className="kpi-label">
+              <label htmlFor="emp-draft-edit-json" className="kpi-label">
                 Editing {editingInstance.status === 'SENT_BACK' ? 'Sent-Back Request' : 'Draft'} ({editingInstance.id.slice(0, 8)})
-              </div>
+              </label>
               <textarea
+                id="emp-draft-edit-json"
+                name="editJson"
                 className="search-input"
                 style={{ width: '100%', minHeight: 80, marginBottom: 8 }}
                 value={editJson}
@@ -449,12 +457,18 @@ export function EmployeeDashboard() {
               <div className="kpi-label">Cancel Request {cancelTargetId.slice(0, 8)}</div>
               <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
                 <input
+                  id="emp-cancel-category"
+                  name="cancelCategory"
+                  aria-label="Cancellation category"
                   className="search-input"
                   placeholder="Category (e.g. DUPLICATE)"
                   value={cancelCategory}
                   onChange={(e) => setCancelCategory(e.target.value)}
                 />
                 <input
+                  id="emp-cancel-explanation"
+                  name="cancelExplanation"
+                  aria-label="Cancellation explanation"
                   className="search-input"
                   placeholder="Written explanation (required)"
                   value={cancelExplanation}

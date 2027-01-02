@@ -12,7 +12,7 @@ import java.util.UUID;
  * Development/test-only employee-invitation email dispatcher.
  */
 @Component
-@Profile({"dev", "test"})
+@Profile({"test", "postgres"})
 public class LoggingInvitationEmailSender implements InvitationEmailSender {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingInvitationEmailSender.class);

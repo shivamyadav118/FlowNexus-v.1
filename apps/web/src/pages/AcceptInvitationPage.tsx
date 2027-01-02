@@ -78,10 +78,12 @@ export function AcceptInvitationPage() {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="login-form">
-            <label className="form-field">
+            <label htmlFor="invite-create-password" className="form-field">
               <span>Create Password</span>
               <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                 <input
+                  id="invite-create-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -102,9 +104,11 @@ export function AcceptInvitationPage() {
               </div>
             </label>
 
-            <label className="form-field">
+            <label htmlFor="invite-confirm-password" className="form-field">
               <span>Confirm Password</span>
               <input
+                id="invite-confirm-password"
+                name="confirmPassword"
                 type={showPassword ? 'text' : 'password'}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

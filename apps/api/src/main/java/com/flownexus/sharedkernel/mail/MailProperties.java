@@ -5,12 +5,22 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "flownexus.mail")
 public class MailProperties {
 
+    private String provider = "BREVO";
     private String from = "";
     private String fromName = "FlowNexus";
     private String resetUrlBase = "http://localhost:5173/reset-password";
     private String orgActivationUrlBase = "http://localhost:5173/activate-organization";
     private String verifyEmailUrlBase = "http://localhost:5173/verify-email";
     private String invitationUrlBase = "http://localhost:5173/accept-invitation";
+    private BrevoProperties brevo = new BrevoProperties();
+
+    public String getProvider() {
+        return provider;
+    }
+
+    public void setProvider(String provider) {
+        this.provider = provider;
+    }
 
     public String getFrom() {
         return from;
@@ -58,5 +68,70 @@ public class MailProperties {
 
     public void setInvitationUrlBase(String invitationUrlBase) {
         this.invitationUrlBase = invitationUrlBase;
+    }
+
+    public BrevoProperties getBrevo() {
+        return brevo;
+    }
+
+    public void setBrevo(BrevoProperties brevo) {
+        this.brevo = brevo;
+    }
+
+    public static class BrevoProperties {
+        private String apiKey = "";
+        private String baseUrl = "https://api.brevo.com";
+        private int connectTimeoutMs = 5000;
+        private int readTimeoutMs = 10000;
+        private int maxRetries = 3;
+        private long retryBackoffMs = 500;
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public int getConnectTimeoutMs() {
+            return connectTimeoutMs;
+        }
+
+        public void setConnectTimeoutMs(int connectTimeoutMs) {
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
+
+        public int getMaxRetries() {
+            return maxRetries;
+        }
+
+        public void setMaxRetries(int maxRetries) {
+            this.maxRetries = maxRetries;
+        }
+
+        public long getRetryBackoffMs() {
+            return retryBackoffMs;
+        }
+
+        public void setRetryBackoffMs(long retryBackoffMs) {
+            this.retryBackoffMs = retryBackoffMs;
+        }
     }
 }

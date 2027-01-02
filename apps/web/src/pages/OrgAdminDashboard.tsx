@@ -19,6 +19,7 @@ import {
   fetchAllWorkflows,
   fetchCoreConfiguration,
   fetchDepartmentInvitations,
+  fetchDepartmentPerformanceSeries,
   fetchDepartments,
   fetchDesignations,
   fetchEmployees,
@@ -32,6 +33,7 @@ import {
   InvitationItem,
   inviteEmployee,
   OrgAdminSummary,
+  PerformanceSeriesResponse,
   reactivateEmployee,
   rejectCoreConfiguration,
   rejectWorkflowTask,
@@ -53,18 +55,35 @@ import { DesignationManagementPanel } from '../components/DesignationManagementP
 import { EmployeeDesignationPanel } from '../components/EmployeeDesignationPanel';
 import { EmployeePortalModal } from '../components/EmployeePortalModal';
 import { RbacManagementPanel } from '../components/RbacManagementPanel';
+import { StructureCatalogPanel } from '../components/StructureCatalogPanel';
+import { EmployeeTransferModal } from '../components/EmployeeTransferModal';
+import { AiConfiguratorPanel } from '../components/AiConfiguratorPanel';
+import { WorkflowDesignerPanel } from '../components/WorkflowDesignerPanel';
+import { DynamicDashboardPanel } from '../components/DynamicDashboardPanel';
+import { ManufacturingPanel } from '../components/ManufacturingPanel';
+import { ReportingPanel } from '../components/ReportingPanel';
+import { InventoryProcurementPanel } from '../components/InventoryProcurementPanel';
+import { KpiCard } from '../components/ui/KpiCard';
+import { StatusBadge, toneFromStatus } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 
 const ORG_ADMIN_NAV: NavItem[] = [
-  { id: 'overview', label: 'Organization Dashboard' },
-  { id: 'departments', label: 'Departments' },
-  { id: 'designations', label: 'Designations' },
-  { id: 'employees', label: 'Employees' },
-  { id: 'rbac', label: 'Roles & Permissions' },
-  { id: 'workflows', label: 'Workflows' },
-  { id: 'approvals', label: 'Approvals' },
-  { id: 'analytics', label: 'Analytics' },
-  { id: 'settings', label: 'Settings' },
+  { id: 'overview', label: 'Overview', group: 'WORKSPACE' },
+  { id: 'structure', label: 'Organization', group: 'WORKSPACE' },
+  { id: 'workspace', label: 'My Workspace', group: 'WORKSPACE' },
+  { id: 'workflows', label: 'Workflows', group: 'WORKSPACE' },
+  { id: 'manufacturing', label: 'Manufacturing', group: 'OPERATIONS' },
+  { id: 'inventory', label: 'Inventory', group: 'OPERATIONS' },
+  { id: 'ai-configurator', label: 'AI Assistant', group: 'OPERATIONS' },
+  { id: 'reports', label: 'Reports & Exports', group: 'OPERATIONS' },
+  { id: 'dynamic-dashboards', label: 'Dynamic Dashboards', group: 'OPERATIONS' },
+  { id: 'rbac', label: 'Roles & Settings', group: 'ADMINISTRATION' },
+  { id: 'departments', label: 'Departments', group: 'ADMINISTRATION' },
+  { id: 'designations', label: 'Designations', group: 'ADMINISTRATION' },
+  { id: 'employees', label: 'Employees', group: 'ADMINISTRATION' },
+  { id: 'approvals', label: 'Approvals', group: 'ADMINISTRATION' },
+  { id: 'analytics', label: 'Analytics', group: 'ADMINISTRATION' },
+  { id: 'settings', label: 'Org Settings', group: 'ADMINISTRATION' },
 ];
 
 function formatDate(value?: string | null): string {
@@ -76,6 +95,7 @@ function formatDate(value?: string | null): string {
 export function OrgAdminDashboard() {
   const { session } = useAuth();
   const [activeSection, setActiveSection] = useState('overview');
+  const [searchQuery, setSearchQuery] = useState('');
   const [summary, setSummary] = useState<OrgAdminSummary | null>(null);
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -103,6 +123,8 @@ export function OrgAdminDashboard() {
   const [inviteDesignationId, setInviteDesignationId] = useState('');
   const [sendingInvite, setSendingInvite] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeItem | null>(null);
+  const [transferringEmployee, setTransferringEmployee] = useState<EmployeeItem | null>(null);
+  const [designingWorkflow, setDesigningWorkflow] = useState<WorkflowDefinitionItem | null>(null);
   const [reactivatingEmployee, setReactivatingEmployee] = useState<EmployeeItem | null>(null);
   const [reactivateVerifiedIdentity, setReactivateVerifiedIdentity] = useState('');
   const [reactivateDeptId, setReactivateDeptId] = useState('');
@@ -126,6 +148,8 @@ export function OrgAdminDashboard() {
 
   // Analytics tab
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
+  const [perfSeries, setPerfSeries] = useState<PerformanceSeriesResponse | null>(null);
+  const [recentOpsError, setRecentOpsError] = useState<string | null>(null);
 
   // Settings tab
   const [expiryHours, setExpiryHours] = useState(72);
@@ -141,14 +165,26 @@ export function OrgAdminDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [sumRes, deptRes, coreRes] = await Promise.all([
+      const [sumRes, deptRes, coreRes, perfRes, auditRes] = await Promise.all([
         fetchOrgAdminSummary(session.accessToken),
         fetchDepartments(session.accessToken).catch(() => [] as DepartmentItem[]),
         fetchCoreConfiguration(session.accessToken).catch(() => null),
+        fetchDepartmentPerformanceSeries(session.accessToken).catch(() => null),
+        fetchTenantAuditEvents(session.accessToken)
+          .then((list) => {
+            setRecentOpsError(null);
+            return Array.isArray(list) ? list : [];
+          })
+          .catch((e) => {
+            setRecentOpsError(e instanceof Error ? e.message : 'Unable to load recent operations');
+            return [] as AuditEventItem[];
+          }),
       ]);
       const deptList = Array.isArray(deptRes) ? deptRes : [];
       setSummary(sumRes);
       setDepartments(deptList);
+      setPerfSeries(perfRes);
+      setAuditEvents(auditRes);
       if (coreRes) {
         setCoreConfig(coreRes);
         setDesignationEnabled(coreRes.designationEnabled);
@@ -463,6 +499,8 @@ export function OrgAdminDashboard() {
       roleLabel="Org Admin"
       navItems={ORG_ADMIN_NAV}
       activeSection={activeSection}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
       onSelectSection={(id) => {
         setError(null);
         setNotice(null);
@@ -474,78 +512,290 @@ export function OrgAdminDashboard() {
 
       {activeSection === 'overview' && (
         <>
-          <div className="kpi-grid">
-            <div className="card">
-              <div className="kpi-label">Total Employees</div>
-              <div className="kpi-value">{loading ? '—' : summary?.totalEmployees ?? 0}</div>
-              <div className="kpi-delta">Active in organization</div>
+          <div className="fn-head">
+            <div>
+              <h1>Organization Overview</h1>
+              <p>Monitor your organization, workflows and operations in one place.</p>
             </div>
-            <div className="card">
-              <div className="kpi-label">Departments</div>
-              <div className="kpi-value">{loading ? '—' : summary?.departments ?? 0}</div>
-              <div className="kpi-delta">Active departments</div>
-            </div>
-            <div className="card">
-              <div className="kpi-label">Workflows Executed</div>
-              <div className="kpi-value">{loading ? '—' : summary?.workflowsExecuted ?? 0}</div>
-              <div className="kpi-delta">Submitted instances</div>
-            </div>
-            <div className="card">
-              <div className="kpi-label">Pending Approvals</div>
-              <div className="kpi-value">{loading ? '—' : summary?.pendingApprovals ?? 0}</div>
-              <div className="kpi-delta warn">SLA monitored</div>
+            <div className="fn-actions">
+              <button type="button" className="fn-btn" onClick={() => setActiveSection('reports')}>
+                Export report
+              </button>
+              <button type="button" className="fn-btn fn-btn-primary" onClick={() => setActiveSection('structure')}>
+                Manage organization
+              </button>
             </div>
           </div>
 
-          <div className="panel-grid">
-            <div className="card">
-              <div className="card-title">
-                <span>Organization Departments</span>
-                <span className="status-chip">{departments.length} total</span>
+          <div className="fn-grid fn-kpis">
+            <KpiCard
+              label="Total employees"
+              value={loading ? '—' : summary?.totalEmployees ?? 0}
+              delta="Active in organization"
+            />
+            <KpiCard
+              label="Active workflows"
+              value={loading ? '—' : summary?.workflowsExecuted ?? 0}
+              delta="Submitted instances"
+            />
+            <KpiCard
+              label="Pending approvals"
+              value={loading ? '—' : summary?.pendingApprovals ?? 0}
+              badge={{ label: 'Needs attention', tone: 'amber' }}
+            />
+            <KpiCard
+              label="Active departments"
+              value={loading ? '—' : summary?.departments ?? 0}
+              delta="Configured units"
+            />
+          </div>
+
+          <div className="fn-grid fn-two">
+            <div className="fn-panel">
+              <div className="fn-panel-head">
+                <h2>Department Performance</h2>
+                <span className="fn-label">
+                  {perfSeries ? `Last 7 days (${perfSeries.timezone})` : 'Last 7 days'}
+                </span>
               </div>
-              {departments.length === 0 ? (
-                <p className="muted-copy">No departments created in this tenant yet.</p>
+              {loading ? (
+                <div className="fn-empty">Loading 7-day metrics...</div>
+              ) : !perfSeries || perfSeries.days.length === 0 ? (
+                <div className="fn-empty">No task metrics in the last 7 days.</div>
               ) : (
-                <table className="table">
+                <div className="fn-chart" title={perfSeries.metricDefinition}>
+                  {perfSeries.days.map((pt) => (
+                    <div
+                      key={pt.date}
+                      className="fn-bar-group"
+                      title={`${pt.date}: ${pt.completedCount} completed / ${pt.createdCount} created (${pt.completionRate}%)`}
+                    >
+                      <div className="fn-bar" style={{ height: `${Math.max(6, pt.completionRate)}%` }} />
+                      <span>{pt.dayLabel}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="fn-panel">
+              <div className="fn-panel-head">
+                <h2>Pending Approvals</h2>
+                <span className="fn-label">{summary?.pendingApprovals ?? 0} pending</span>
+              </div>
+              {queuedTasks.length === 0 ? (
+                <div className="fn-empty">No queued approvals right now.</div>
+              ) : (
+                <div className="fn-list">
+                  {queuedTasks.slice(0, 4).map((t) => (
+                    <div key={t.id} className="fn-list-item">
+                      <div>
+                        <h3>{t.targetRoleCode ?? 'Approval Task'}</h3>
+                        <p>Instance {t.instanceId.slice(0, 8)}</p>
+                      </div>
+                      <StatusBadge label={t.status} tone={toneFromStatus(t.status)} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="fn-panel" style={{ marginTop: 16 }}>
+            <div className="fn-panel-head">
+              <h2>Recent Operations (Tenant Audit)</h2>
+              <span className="fn-label">{auditEvents.length} recorded</span>
+            </div>
+            {loading ? (
+              <div className="fn-empty">Loading recent operations...</div>
+            ) : recentOpsError ? (
+              <div className="fn-notice">{recentOpsError}</div>
+            ) : auditEvents.length === 0 ? (
+              <div className="fn-empty">No tenant operations audited yet.</div>
+            ) : (
+              <div className="fn-table-wrap">
+                <table className="fn-table">
+                  <thead>
+                    <tr>
+                      <th>Operation</th>
+                      <th>Entity</th>
+                      <th>Actor Role</th>
+                      <th>Channel</th>
+                      <th>Timestamp</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {auditEvents
+                      .filter(
+                        (ev) =>
+                          !searchQuery.trim() ||
+                          ev.action.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+                          ev.entityType.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                      )
+                      .slice(0, 8)
+                      .map((ev) => (
+                        <tr key={ev.id}>
+                          <td><StatusBadge label={ev.action} tone={toneFromStatus(ev.action)} /></td>
+                          <td><strong>{ev.entityType}</strong></td>
+                          <td>{ev.actorRole}</td>
+                          <td>{ev.source}</td>
+                          <td>{formatDate(ev.occurredAt)}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="fn-panel" style={{ marginTop: 16 }}>
+            <div className="fn-panel-head">
+              <h2>Organization Departments</h2>
+              <StatusBadge label={`${departments.length} total`} tone="blue" />
+            </div>
+            {departments.length === 0 ? (
+              <div className="fn-empty">No departments created in this tenant yet.</div>
+            ) : (
+              <div className="fn-table-wrap">
+                <table className="fn-table">
                   <thead>
                     <tr>
                       <th>Department</th>
                       <th>Status</th>
+                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {departments.map((dept) => (
-                      <tr key={dept.id}>
-                        <td>{dept.name}</td>
-                        <td>
-                          <span className={`status-chip ${dept.status === 'ACTIVE' ? '' : 'warn'}`}>
-                            {dept.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {departments
+                      .filter((d) => !searchQuery.trim() || d.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+                      .map((dept) => (
+                        <tr key={dept.id}>
+                          <td><strong>{dept.name}</strong></td>
+                          <td><StatusBadge label={dept.status} tone={toneFromStatus(dept.status)} /></td>
+                          <td>
+                            <button
+                              type="button"
+                              className="fn-btn fn-btn-small"
+                              onClick={() => {
+                                setPortalDeptId(dept.id);
+                                setActiveSection('departments');
+                              }}
+                            >
+                              View workspace
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
-              )}
-            </div>
-
-            <div className="card">
-              <div className="card-title">
-                <span>Tenant Runtime Status</span>
-                <span className="status-chip">Operational</span>
               </div>
-              <p className="muted-copy" style={{ lineHeight: 1.8 }}>
-                Paused Instances: {loading ? '—' : summary?.pausedInstances ?? 0}
-                <br />
-                Tenant Isolation: Enforced
-                <br />
-                Workflow Engine: Operational
-                <br />
-                SLA &amp; Outbox: Operational
-              </p>
-            </div>
+            )}
           </div>
         </>
+      )}
+
+      {activeSection === 'workspace' && (
+        <div>
+          <div className="fn-head">
+            <div>
+              <h1>Good morning, {session?.email?.split('@')[0] ?? 'Admin'}</h1>
+              <p>Personal workspace · Here is what needs your attention today.</p>
+            </div>
+            <button type="button" className="fn-btn fn-btn-primary" onClick={() => setActiveSection('workflows')}>
+              + Open workflows
+            </button>
+          </div>
+          <div className="fn-grid fn-kpis">
+            <KpiCard label="Open queued tasks" value={queuedTasks.length} />
+            <KpiCard label="Pending approvals" value={summary?.pendingApprovals ?? 0} />
+            <KpiCard label="Active instances" value={instances.length} />
+            <KpiCard label="Paused instances" value={summary?.pausedInstances ?? 0} />
+          </div>
+          <div className="fn-grid fn-two">
+            <div className="fn-panel">
+              <div className="fn-panel-head">
+                <h2>My Queued Tasks</h2>
+                <button type="button" className="fn-btn fn-btn-small" onClick={() => setActiveSection('approvals')}>
+                  View all
+                </button>
+              </div>
+              {queuedTasks.length === 0 ? (
+                <div className="fn-empty">No queued tasks in your scope.</div>
+              ) : (
+                <div className="fn-list">
+                  {queuedTasks.slice(0, 5).map((t) => (
+                    <div key={t.id} className="fn-list-item">
+                      <div>
+                        <h3>Task {t.id.slice(0, 8)}</h3>
+                        <p>{t.targetRoleCode ?? 'Any role'}</p>
+                      </div>
+                      <StatusBadge label={t.status} tone={toneFromStatus(t.status)} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="fn-panel">
+              <div className="fn-panel-head"><h2>Quick Actions</h2></div>
+              <div className="fn-grid" style={{ gap: 8 }}>
+                <button type="button" className="fn-btn" onClick={() => setActiveSection('manufacturing')}>Create work order</button>
+                <button type="button" className="fn-btn" onClick={() => setActiveSection('inventory')}>Check inventory</button>
+                <button type="button" className="fn-btn" onClick={() => setActiveSection('workflows')}>Open workflows</button>
+                <button type="button" className="fn-btn" onClick={() => setActiveSection('ai-configurator')}>Ask AI Assistant</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeSection === 'inventory' && session?.accessToken && (
+        <InventoryProcurementPanel
+          token={session.accessToken}
+          searchQuery={searchQuery}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'structure' && session?.accessToken && (
+        <StructureCatalogPanel
+          token={session.accessToken}
+          departments={departments}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'ai-configurator' && session?.accessToken && (
+        <AiConfiguratorPanel
+          token={session.accessToken}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'dynamic-dashboards' && session?.accessToken && (
+        <DynamicDashboardPanel
+          token={session.accessToken}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'manufacturing' && session?.accessToken && (
+        <ManufacturingPanel
+          token={session.accessToken}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {activeSection === 'reports' && session?.accessToken && (
+        <ReportingPanel
+          token={session.accessToken}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
       )}
 
       {activeSection === 'departments' && portalDeptId && session?.accessToken && (
@@ -573,6 +823,9 @@ export function OrgAdminDashboard() {
             </div>
             <form onSubmit={handleCreateDept} className="toolbar" style={{ marginBottom: 14 }}>
               <input
+                id="org-new-dept-name"
+                name="newDeptName"
+                aria-label="New department name"
                 className="search-input"
                 placeholder="New department name..."
                 value={newDeptName}
@@ -648,6 +901,9 @@ export function OrgAdminDashboard() {
               <>
                 <form onSubmit={handleCreateTeam} className="toolbar" style={{ marginBottom: 12 }}>
                   <input
+                    id="org-new-team-name"
+                    name="newTeamName"
+                    aria-label="New team name"
                     className="search-input"
                     style={{ width: '100%' }}
                     placeholder="New team name..."
@@ -717,43 +973,45 @@ export function OrgAdminDashboard() {
               <p className="muted-copy">Create a department and team first before inviting employees.</p>
             ) : (
               <form onSubmit={handleInviteEmployee} className="form-grid">
-                <label className="form-field">
+                <label htmlFor="invite-dept" className="form-field">
                   <span>Department</span>
-                  <select value={inviteDeptId} onChange={(e) => setInviteDeptId(e.target.value)} required>
+                  <select id="invite-dept" name="inviteDeptId" value={inviteDeptId} onChange={(e) => setInviteDeptId(e.target.value)} required>
                     {departments.map((d) => (
                       <option key={d.id} value={d.id}>{d.name}</option>
                     ))}
                   </select>
                 </label>
-                <label className="form-field">
+                <label htmlFor="invite-team" className="form-field">
                   <span>Team</span>
-                  <select value={inviteTeamId} onChange={(e) => setInviteTeamId(e.target.value)} required>
+                  <select id="invite-team" name="inviteTeamId" value={inviteTeamId} onChange={(e) => setInviteTeamId(e.target.value)} required>
                     {inviteTeams.length === 0 && <option value="">No active teams</option>}
                     {inviteTeams.map((t) => (
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
                   </select>
                 </label>
-                <label className="form-field">
+                <label htmlFor="invite-display-name" className="form-field">
                   <span>Display Name</span>
-                  <input value={inviteDisplayName} onChange={(e) => setInviteDisplayName(e.target.value)} required />
+                  <input id="invite-display-name" name="inviteDisplayName" value={inviteDisplayName} onChange={(e) => setInviteDisplayName(e.target.value)} required />
                 </label>
-                <label className="form-field">
+                <label htmlFor="invite-email" className="form-field">
                   <span>Work Email</span>
-                  <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
+                  <input id="invite-email" name="inviteEmail" type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
                 </label>
-                <label className="form-field">
+                <label htmlFor="invite-role" className="form-field">
                   <span>Role</span>
-                  <select value={inviteRoleCode} onChange={(e) => setInviteRoleCode(e.target.value)}>
+                  <select id="invite-role" name="inviteRoleCode" value={inviteRoleCode} onChange={(e) => setInviteRoleCode(e.target.value)}>
                     <option value="ROLE_TENANT_EMPLOYEE">Employee</option>
                     <option value="ROLE_TENANT_DEPT_MANAGER">Department Manager</option>
                     <option value="ROLE_TENANT_ORG_ADMIN">Organization Admin</option>
                   </select>
                 </label>
                 {(coreConfig?.designationEnabled ?? designationEnabled) && (
-                  <label className="form-field">
+                  <label htmlFor="invite-designation" className="form-field">
                     <span>Designation (optional)</span>
                     <select
+                      id="invite-designation"
+                      name="inviteDesignationId"
                       aria-label="Invite designation"
                       value={inviteDesignationId}
                       onChange={(e) => setInviteDesignationId(e.target.value)}
@@ -836,22 +1094,34 @@ export function OrgAdminDashboard() {
                             Designation &amp; History
                           </button>
                           {emp.status === 'ACTIVE' ? (
-                            <button
-                              type="button"
-                              className="btn-danger"
-                              onClick={async () => {
-                                setError(null);
-                                try {
-                                  await deactivateEmployee(session!.accessToken, emp.id, 'Deactivated by Org Admin');
-                                  setNotice(`Deactivated ${emp.email}.`);
-                                  await loadEmployeesAndInvites();
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : 'Failed to deactivate employee');
-                                }
-                              }}
-                            >
-                              Deactivate
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => {
+                                  setError(null);
+                                  setTransferringEmployee(emp);
+                                }}
+                              >
+                                Transfer
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-danger"
+                                onClick={async () => {
+                                  setError(null);
+                                  try {
+                                    await deactivateEmployee(session!.accessToken, emp.id, 'Deactivated by Org Admin');
+                                    setNotice(`Deactivated ${emp.email}.`);
+                                    await loadEmployeesAndInvites();
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : 'Failed to deactivate employee');
+                                  }
+                                }}
+                              >
+                                Deactivate
+                              </button>
+                            </>
                           ) : (
                             <button
                               type="button"
@@ -898,6 +1168,18 @@ export function OrgAdminDashboard() {
               designationEnabled={coreConfig?.designationEnabled ?? designationEnabled}
               onClose={() => setSelectedEmployee(null)}
               onUpdated={loadEmployeesAndInvites}
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+            />
+          )}
+
+          {transferringEmployee && session?.accessToken && (
+            <EmployeeTransferModal
+              token={session.accessToken}
+              employee={transferringEmployee}
+              departments={departments}
+              onClose={() => setTransferringEmployee(null)}
+              onTransferred={loadEmployeesAndInvites}
               onNotice={(msg) => setNotice(msg)}
               onError={(msg) => setError(msg)}
             />
@@ -955,9 +1237,11 @@ export function OrgAdminDashboard() {
                 }}
                 className="form-grid"
               >
-                <label className="form-field">
+                <label htmlFor="reactivate-verified-identity" className="form-field">
                   <span>Verified Identity (Email or User Code) *</span>
                   <input
+                    id="reactivate-verified-identity"
+                    name="reactivateVerifiedIdentity"
                     aria-label="Verified identity"
                     value={reactivateVerifiedIdentity}
                     onChange={(e) => setReactivateVerifiedIdentity(e.target.value)}
@@ -965,9 +1249,11 @@ export function OrgAdminDashboard() {
                     required
                   />
                 </label>
-                <label className="form-field">
+                <label htmlFor="reactivate-dept" className="form-field">
                   <span>Department *</span>
                   <select
+                    id="reactivate-dept"
+                    name="reactivateDeptId"
                     aria-label="Reactivation department"
                     value={reactivateDeptId}
                     onChange={(e) => {
@@ -995,9 +1281,11 @@ export function OrgAdminDashboard() {
                     ))}
                   </select>
                 </label>
-                <label className="form-field">
+                <label htmlFor="reactivate-team" className="form-field">
                   <span>Team *</span>
                   <select
+                    id="reactivate-team"
+                    name="reactivateTeamId"
                     aria-label="Reactivation team"
                     value={reactivateTeamId}
                     onChange={(e) => setReactivateTeamId(e.target.value)}
@@ -1010,9 +1298,11 @@ export function OrgAdminDashboard() {
                     ))}
                   </select>
                 </label>
-                <label className="form-field">
+                <label htmlFor="reactivate-role" className="form-field">
                   <span>Assigned Role *</span>
                   <select
+                    id="reactivate-role"
+                    name="reactivateRoleCode"
                     aria-label="Reactivation role"
                     value={reactivateRoleCode}
                     onChange={(e) => setReactivateRoleCode(e.target.value)}
@@ -1025,9 +1315,11 @@ export function OrgAdminDashboard() {
                   </select>
                 </label>
                 {(coreConfig?.designationEnabled ?? designationEnabled) && (
-                  <label className="form-field">
+                  <label htmlFor="reactivate-desig" className="form-field">
                     <span>Replacement Designation (optional)</span>
                     <select
+                      id="reactivate-desig"
+                      name="reactivateDesigId"
                       aria-label="Replacement designation"
                       value={reactivateDesigId}
                       onChange={(e) => setReactivateDesigId(e.target.value)}
@@ -1042,17 +1334,21 @@ export function OrgAdminDashboard() {
                     </select>
                   </label>
                 )}
-                <label className="form-field">
+                <label htmlFor="reactivate-reason" className="form-field">
                   <span>Reactivation Reason (optional)</span>
                   <input
+                    id="reactivate-reason"
+                    name="reactivateReason"
                     aria-label="Reactivation reason"
                     value={reactivateReason}
                     onChange={(e) => setReactivateReason(e.target.value)}
                     disabled={reactivatingBusy}
                   />
                 </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center', gridColumn: '1 / -1' }}>
+                <label htmlFor="reactivate-clear-desig" style={{ display: 'flex', gap: 8, alignItems: 'center', gridColumn: '1 / -1' }}>
                   <input
+                    id="reactivate-clear-desig"
+                    name="clearReactivateDesig"
                     type="checkbox"
                     checked={clearReactivateDesig}
                     onChange={(e) => setClearReactivateDesig(e.target.checked)}
@@ -1135,22 +1431,22 @@ export function OrgAdminDashboard() {
           <div className="card">
             <div className="card-title"><span>Create Draft Workflow</span></div>
             <form onSubmit={handleCreateWorkflow} className="form-grid">
-              <label className="form-field">
+              <label htmlFor="org-new-wf-name" className="form-field">
                 <span>Workflow Name *</span>
-                <input value={newWorkflowName} onChange={(e) => setNewWorkflowName(e.target.value)} required />
+                <input id="org-new-wf-name" name="newWorkflowName" value={newWorkflowName} onChange={(e) => setNewWorkflowName(e.target.value)} required />
               </label>
-              <label className="form-field">
+              <label htmlFor="org-new-wf-dept" className="form-field">
                 <span>Department (optional)</span>
-                <select value={newWorkflowDeptId} onChange={(e) => setNewWorkflowDeptId(e.target.value)}>
+                <select id="org-new-wf-dept" name="newWorkflowDeptId" value={newWorkflowDeptId} onChange={(e) => setNewWorkflowDeptId(e.target.value)}>
                   <option value="">Organization-wide</option>
                   {departments.map((d) => (
                     <option key={d.id} value={d.id}>{d.name}</option>
                   ))}
                 </select>
               </label>
-              <label className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label htmlFor="org-new-wf-desc" className="form-field" style={{ gridColumn: '1 / -1' }}>
                 <span>Description</span>
-                <input value={newWorkflowDesc} onChange={(e) => setNewWorkflowDesc(e.target.value)} />
+                <input id="org-new-wf-desc" name="newWorkflowDesc" value={newWorkflowDesc} onChange={(e) => setNewWorkflowDesc(e.target.value)} />
               </label>
               <div>
                 <button type="submit" className="btn-primary">Create Draft</button>
@@ -1182,19 +1478,28 @@ export function OrgAdminDashboard() {
                       <td>{wf.description ?? '—'}</td>
                       <td><span className="status-chip">{wf.status}</span></td>
                       <td>
-                        {wf.status !== 'ARCHIVED' && (
+                        <div className="action-row" style={{ gap: 6 }}>
                           <button
                             type="button"
-                            className="btn-danger"
-                            onClick={async () => {
-                              await archiveWorkflowDefinition(session!.accessToken, wf.id);
-                              setNotice(`Workflow "${wf.name}" archived.`);
-                              await loadWorkflows();
-                            }}
+                            className="btn-secondary"
+                            onClick={() => setDesigningWorkflow(wf)}
                           >
-                            Archive
+                            Design
                           </button>
-                        )}
+                          {wf.status !== 'ARCHIVED' && (
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              onClick={async () => {
+                                await archiveWorkflowDefinition(session!.accessToken, wf.id);
+                                setNotice(`Workflow "${wf.name}" archived.`);
+                                await loadWorkflows();
+                              }}
+                            >
+                              Archive
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1202,6 +1507,17 @@ export function OrgAdminDashboard() {
               </table>
             )}
           </div>
+          {designingWorkflow && session?.accessToken && (
+            <WorkflowDesignerPanel
+              token={session.accessToken}
+              workflow={designingWorkflow}
+              departments={departments}
+              onClose={() => setDesigningWorkflow(null)}
+              onUpdated={loadWorkflows}
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+            />
+          )}
         </>
       )}
 
@@ -1360,40 +1676,50 @@ export function OrgAdminDashboard() {
                     Approval invalidated: {coreConfig.invalidationReason}. Resubmit and approve Core Configuration to re-enable invitations.
                   </div>
                 )}
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label htmlFor="cfg-org-structure" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
+                    id="cfg-org-structure"
+                    name="orgStructureConfigured"
                     type="checkbox"
                     checked={coreConfig.orgStructureConfigured}
                     onChange={(e) => setCoreConfig({ ...coreConfig, orgStructureConfigured: e.target.checked })}
                   />
                   <span>Organization Structure (Departments &amp; Teams)</span>
                 </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label htmlFor="cfg-emp-desig" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
+                    id="cfg-emp-desig"
+                    name="employeeDesignationConfigured"
                     type="checkbox"
                     checked={coreConfig.employeeDesignationConfigured}
                     onChange={(e) => setCoreConfig({ ...coreConfig, employeeDesignationConfigured: e.target.checked })}
                   />
                   <span>Employee &amp; Designation Structure</span>
                 </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label htmlFor="cfg-roles" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
+                    id="cfg-roles"
+                    name="rolesConfigured"
                     type="checkbox"
                     checked={coreConfig.rolesConfigured}
                     onChange={(e) => setCoreConfig({ ...coreConfig, rolesConfigured: e.target.checked })}
                   />
                   <span>Roles</span>
                 </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label htmlFor="cfg-perms" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
+                    id="cfg-perms"
+                    name="permissionsConfigured"
                     type="checkbox"
                     checked={coreConfig.permissionsConfigured}
                     onChange={(e) => setCoreConfig({ ...coreConfig, permissionsConfigured: e.target.checked })}
                   />
                   <span>Permissions</span>
                 </label>
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label htmlFor="cfg-scopes" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
+                    id="cfg-scopes"
+                    name="accessScopesConfigured"
                     type="checkbox"
                     checked={coreConfig.accessScopesConfigured}
                     onChange={(e) => setCoreConfig({ ...coreConfig, accessScopesConfigured: e.target.checked })}
@@ -1473,6 +1799,9 @@ export function OrgAdminDashboard() {
                 </div>
                 <div className="action-row" style={{ marginTop: 8, gap: 8 }}>
                   <input
+                    id="cfg-reject-reason"
+                    name="rejectReason"
+                    aria-label="Core configuration rejection reason"
                     type="text"
                     placeholder="Rejection reason (optional)"
                     value={rejectReason}
@@ -1508,9 +1837,11 @@ export function OrgAdminDashboard() {
           <div className="card">
             <div className="card-title"><span>Organization Settings</span></div>
             <form onSubmit={handleSaveSettings} className="login-form" style={{ maxWidth: 420 }}>
-              <label className="form-field">
+              <label htmlFor="org-invite-expiry" className="form-field">
                 <span>Employee Invitation Expiry (hours, 1–720)</span>
                 <input
+                  id="org-invite-expiry"
+                  name="expiryHours"
                   type="number"
                   min={1}
                   max={720}
@@ -1520,8 +1851,10 @@ export function OrgAdminDashboard() {
                   required
                 />
               </label>
-              <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <label htmlFor="org-desig-enabled" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input
+                  id="org-desig-enabled"
+                  name="designationEnabled"
                   type="checkbox"
                   checked={designationEnabled}
                   onChange={(e) => setDesignationEnabled(e.target.checked)}

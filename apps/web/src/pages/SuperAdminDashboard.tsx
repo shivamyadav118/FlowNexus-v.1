@@ -18,6 +18,7 @@ import {
   fetchPlatformSupportTenantSummary,
   fetchSuperAdminSummary,
   OrganizationDetail,
+  setPlatformOrganizationAdminPassword,
   OrganizationManagementOverview,
   OrganizationStatus,
   OrganizationSummary,
@@ -94,6 +95,58 @@ function severityBadge(sev: 'INFO' | 'WARN' | 'CRITICAL' | 'SECURITY') {
   );
 }
 
+function formatShortTenantId(orgName?: string | null, adminName?: string | null, rawTenantId?: string | null): string {
+  const cleanAlphaNum = (val?: string | null) => (val ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const orgPart = (cleanAlphaNum(orgName) + 'FN').slice(0, 2);
+  const adminPart = (cleanAlphaNum(adminName) + cleanAlphaNum(orgName) + 'AD').slice(0, 2);
+  const idChars = cleanAlphaNum(rawTenantId);
+  const digitChar = idChars.match(/[0-9]/)?.[0] ?? idChars.slice(0, 1) ?? '1';
+  return `${orgPart}${adminPart}${digitChar}`.slice(0, 5);
+}
+
+const COUNTRY_OPTIONS: Array<{ name: string; defaultTimezone: string }> = [
+  { name: 'India', defaultTimezone: 'Asia/Kolkata' },
+  { name: 'United States', defaultTimezone: 'America/New_York' },
+  { name: 'United Kingdom', defaultTimezone: 'Europe/London' },
+  { name: 'Germany', defaultTimezone: 'Europe/Berlin' },
+  { name: 'Japan', defaultTimezone: 'Asia/Tokyo' },
+  { name: 'Singapore', defaultTimezone: 'Asia/Singapore' },
+  { name: 'United Arab Emirates', defaultTimezone: 'Asia/Dubai' },
+  { name: 'Canada', defaultTimezone: 'America/Toronto' },
+  { name: 'Australia', defaultTimezone: 'Australia/Sydney' },
+  { name: 'France', defaultTimezone: 'Europe/Paris' },
+  { name: 'Netherlands', defaultTimezone: 'Europe/Amsterdam' },
+  { name: 'South Korea', defaultTimezone: 'Asia/Seoul' },
+  { name: 'Brazil', defaultTimezone: 'America/Sao_Paulo' },
+  { name: 'Switzerland', defaultTimezone: 'Europe/Zurich' },
+  { name: 'Sweden', defaultTimezone: 'Europe/Stockholm' },
+  { name: 'Saudi Arabia', defaultTimezone: 'Asia/Riyadh' },
+];
+
+const TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'Asia/Kolkata', label: 'India — IST (Asia/Kolkata, UTC+05:30)' },
+  { value: 'America/New_York', label: 'United States Eastern (America/New_York, UTC-05:00)' },
+  { value: 'America/Chicago', label: 'United States Central (America/Chicago, UTC-06:00)' },
+  { value: 'America/Los_Angeles', label: 'United States Pacific (America/Los_Angeles, UTC-08:00)' },
+  { value: 'Europe/London', label: 'United Kingdom — GMT/BST (Europe/London, UTC+00:00)' },
+  { value: 'Europe/Berlin', label: 'Germany — CET (Europe/Berlin, UTC+01:00)' },
+  { value: 'Europe/Paris', label: 'France — CET (Europe/Paris, UTC+01:00)' },
+  { value: 'Europe/Amsterdam', label: 'Netherlands — CET (Europe/Amsterdam, UTC+01:00)' },
+  { value: 'Europe/Zurich', label: 'Switzerland — CET (Europe/Zurich, UTC+01:00)' },
+  { value: 'Europe/Stockholm', label: 'Sweden — CET (Europe/Stockholm, UTC+01:00)' },
+  { value: 'Asia/Dubai', label: 'UAE — GST (Asia/Dubai, UTC+04:00)' },
+  { value: 'Asia/Riyadh', label: 'Saudi Arabia — AST (Asia/Riyadh, UTC+03:00)' },
+  { value: 'Asia/Singapore', label: 'Singapore — SGT (Asia/Singapore, UTC+08:00)' },
+  { value: 'Asia/Tokyo', label: 'Japan — JST (Asia/Tokyo, UTC+09:00)' },
+  { value: 'Asia/Seoul', label: 'South Korea — KST (Asia/Seoul, UTC+09:00)' },
+  { value: 'America/Toronto', label: 'Canada Eastern (America/Toronto, UTC-05:00)' },
+  { value: 'Australia/Sydney', label: 'Australia Eastern (Australia/Sydney, UTC+10:00)' },
+  { value: 'America/Sao_Paulo', label: 'Brazil — BRT (America/Sao_Paulo, UTC-03:00)' },
+  { value: 'UTC', label: 'UTC — Coordinated Universal Time (UTC+00:00)' },
+];
+
+const INVITATION_EXPIRY_MINUTE_OPTIONS = [15, 30, 40, 45, 60] as const;
+
 const TAB_LABELS: Record<SuperAdminTab, string> = {
   overview: 'Platform Overview',
   organizations: 'Organizations',
@@ -147,6 +200,10 @@ export function SuperAdminDashboard() {
   const [orgModalTab, setOrgModalTab] = useState<'overview' | 'profile'>('overview');
   const [detailSaving, setDetailSaving] = useState(false);
   const [detailResending, setDetailResending] = useState(false);
+  const [detailResettingPassword, setDetailResettingPassword] = useState(false);
+  const [showAdminPasswordForm, setShowAdminPasswordForm] = useState(false);
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -157,7 +214,7 @@ export function SuperAdminDashboard() {
   const [editContactEmail, setEditContactEmail] = useState('');
   const [editAdminEmail, setEditAdminEmail] = useState('');
   const [editAdminDisplayName, setEditAdminDisplayName] = useState('');
-  const [editExpiryHours, setEditExpiryHours] = useState(72);
+  const [editExpiryMinutes, setEditExpiryMinutes] = useState(30);
 
   // Subscriptions tab
   const [subTenantId, setSubTenantId] = useState('');
@@ -349,7 +406,10 @@ export function SuperAdminDashboard() {
       setEditContactEmail(detail.contactEmail ?? '');
       setEditAdminEmail(detail.adminEmail ?? detail.activation?.adminEmail ?? '');
       setEditAdminDisplayName(detail.adminDisplayName ?? detail.activation?.adminDisplayName ?? '');
-      setEditExpiryHours(detail.invitationExpiryHours ?? 72);
+      setEditExpiryMinutes((detail.invitationExpiryHours ?? 1) <= 1 ? 30 : 45);
+      setShowAdminPasswordForm(false);
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load organization details');
     } finally {
@@ -374,12 +434,12 @@ export function SuperAdminDashboard() {
         contactEmail: editContactEmail.trim(),
         adminEmail: editAdminEmail.trim() || undefined,
         adminDisplayName: editAdminDisplayName.trim() || undefined,
-        invitationExpiryHours: editExpiryHours,
+        invitationExpiryHours: 1,
       });
       setSelectedOrg(updated);
       setEditAdminEmail(updated.adminEmail ?? updated.activation?.adminEmail ?? '');
       setEditAdminDisplayName(updated.adminDisplayName ?? updated.activation?.adminDisplayName ?? '');
-      setEditExpiryHours(updated.invitationExpiryHours ?? 72);
+      setEditExpiryMinutes((updated.invitationExpiryHours ?? 1) <= 1 ? editExpiryMinutes : 45);
       setDetailNotice(`Profile & admin details saved for ${updated.name}.`);
       setNotice(`Updated organization & admin details for ${updated.name}.`);
       await loadOrganizations();
@@ -389,6 +449,46 @@ export function SuperAdminDashboard() {
       setError(msg);
     } finally {
       setDetailSaving(false);
+    }
+  };
+
+  const handleResetAdminPassword = async () => {
+    if (!session?.accessToken || !selectedOrg || detailResettingPassword) return;
+    setDetailNotice(null);
+    setDetailError(null);
+    setError(null);
+    setNotice(null);
+    if (selectedOrg.status !== 'ACTIVE') {
+      setDetailError('Organization must be ACTIVE before changing admin password directly.');
+      return;
+    }
+    if (newAdminPassword.length < 8) {
+      setDetailError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newAdminPassword !== confirmAdminPassword) {
+      setDetailError('New password and confirmation do not match.');
+      return;
+    }
+    setDetailResettingPassword(true);
+    try {
+      const res = await setPlatformOrganizationAdminPassword(
+        session.accessToken,
+        selectedOrg.tenantId,
+        newAdminPassword
+      );
+      const msg = `Password updated directly for ${res.adminEmail}${res.adminUserCode ? ` (${res.adminUserCode})` : ''}. Admin can sign in immediately with the new password.`;
+      setDetailNotice(msg);
+      setNotice(msg);
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
+      setShowAdminPasswordForm(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update organization admin password';
+      setDetailError(msg);
+      setError(msg);
+    } finally {
+      setDetailResettingPassword(false);
     }
   };
 
@@ -871,6 +971,9 @@ export function SuperAdminDashboard() {
 
               <div className="sa-glass-panel rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <input
+                  id="sa-org-search"
+                  name="searchTerm"
+                  aria-label="Search organizations by name, code, or legal name"
                   type="text"
                   placeholder="Search name, org code, or legal name..."
                   value={searchTerm}
@@ -879,6 +982,8 @@ export function SuperAdminDashboard() {
                 />
                 <div className="flex flex-wrap items-center gap-2.5">
                   <select
+                    id="sa-org-status-filter"
+                    name="statusFilter"
                     aria-label="Filter by status"
                     value={statusFilter}
                     onChange={(e) => { setStatusFilter(e.target.value as OrganizationStatus | ''); setPageNumber(0); }}
@@ -890,6 +995,9 @@ export function SuperAdminDashboard() {
                     <option value="SUSPENDED">Suspended</option>
                   </select>
                   <input
+                    id="sa-org-industry-filter"
+                    name="industryFilter"
+                    aria-label="Filter by industry"
                     type="text"
                     placeholder="Filter by industry..."
                     value={industryFilter}
@@ -1034,9 +1142,11 @@ export function SuperAdminDashboard() {
             <div className="sa-glass-panel rounded-xl p-6 max-w-2xl space-y-4">
               <h2 className="text-sm font-bold text-white">Configure Organization Subscription</h2>
               <form onSubmit={handleSaveSubscription} className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <label className="space-y-1.5">
+                <label htmlFor="sa-sub-tenant" className="space-y-1.5">
                   <span className="text-slate-300 font-medium block">Organization *</span>
                   <select
+                    id="sa-sub-tenant"
+                    name="subTenantId"
                     value={subTenantId}
                     onChange={(e) => setSubTenantId(e.target.value)}
                     required
@@ -1050,18 +1160,22 @@ export function SuperAdminDashboard() {
                     ))}
                   </select>
                 </label>
-                <label className="space-y-1.5">
+                <label htmlFor="sa-sub-plan" className="space-y-1.5">
                   <span className="text-slate-300 font-medium block">Plan Code *</span>
                   <input
+                    id="sa-sub-plan"
+                    name="subPlanCode"
                     value={subPlanCode}
                     onChange={(e) => setSubPlanCode(e.target.value)}
                     required
                     className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono"
                   />
                 </label>
-                <label className="space-y-1.5">
+                <label htmlFor="sa-sub-billing-status" className="space-y-1.5">
                   <span className="text-slate-300 font-medium block">Billing Status *</span>
                   <select
+                    id="sa-sub-billing-status"
+                    name="subBillingStatus"
                     value={subBillingStatus}
                     onChange={(e) => setSubBillingStatus(e.target.value as BillingStatus)}
                     className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white"
@@ -1072,9 +1186,11 @@ export function SuperAdminDashboard() {
                     <option value="SUSPENDED">SUSPENDED</option>
                   </select>
                 </label>
-                <label className="space-y-1.5">
+                <label htmlFor="sa-sub-ext-ref" className="space-y-1.5">
                   <span className="text-slate-300 font-medium block">External Customer Ref</span>
                   <input
+                    id="sa-sub-ext-ref"
+                    name="subExternalRef"
                     value={subExternalRef}
                     onChange={(e) => setSubExternalRef(e.target.value)}
                     placeholder="Optional Stripe / billing ID"
@@ -1157,9 +1273,11 @@ export function SuperAdminDashboard() {
                     }
                   }}
                 >
-                  <label className="space-y-1.5">
+                  <label htmlFor="sa-sup-tenant" className="space-y-1.5">
                     <span className="text-slate-300 font-medium block">Organization *</span>
                     <select
+                      id="sa-sup-tenant"
+                      name="supTenantId"
                       aria-label="Support access organization"
                       value={supTenantId}
                       onChange={(e) => setSupTenantId(e.target.value)}
@@ -1175,9 +1293,11 @@ export function SuperAdminDashboard() {
                       ))}
                     </select>
                   </label>
-                  <label className="space-y-1.5">
+                  <label htmlFor="sa-sup-mode" className="space-y-1.5">
                     <span className="text-slate-300 font-medium block">Access Mode *</span>
                     <select
+                      id="sa-sup-mode"
+                      name="supMode"
                       aria-label="Support access mode"
                       value={supMode}
                       onChange={(e) => setSupMode(e.target.value as 'NORMAL' | 'EMERGENCY')}
@@ -1188,9 +1308,11 @@ export function SuperAdminDashboard() {
                       <option value="EMERGENCY">Emergency (Incident Reference Required)</option>
                     </select>
                   </label>
-                  <label className="space-y-1.5">
+                  <label htmlFor="sa-sup-duration" className="space-y-1.5">
                     <span className="text-slate-300 font-medium block">Duration (hours, 1–72) *</span>
                     <input
+                      id="sa-sup-duration"
+                      name="supDurationHours"
                       type="number"
                       min={1}
                       max={72}
@@ -1202,9 +1324,11 @@ export function SuperAdminDashboard() {
                     />
                   </label>
                   {supMode === 'EMERGENCY' && (
-                    <label className="space-y-1.5">
+                    <label htmlFor="sa-sup-incident" className="space-y-1.5">
                       <span className="text-slate-300 font-medium block">Incident Reference *</span>
                       <input
+                        id="sa-sup-incident"
+                        name="supIncidentRef"
                         aria-label="Incident reference"
                         placeholder="e.g. INC-2026-0042"
                         value={supIncidentRef}
@@ -1215,9 +1339,11 @@ export function SuperAdminDashboard() {
                       />
                     </label>
                   )}
-                  <label className="space-y-1.5 sm:col-span-2">
+                  <label htmlFor="sa-sup-reason" className="space-y-1.5 sm:col-span-2">
                     <span className="text-slate-300 font-medium block">Justification / Reason *</span>
                     <input
+                      id="sa-sup-reason"
+                      name="supReason"
                       aria-label="Support access justification"
                       placeholder="Describe why scoped support access is required..."
                       value={supReason}
@@ -1355,6 +1481,9 @@ export function SuperAdminDashboard() {
 
               <div className="sa-glass-panel rounded-xl p-3.5 space-y-3">
                 <input
+                  id="sa-audit-search"
+                  name="auditSearch"
+                  aria-label="Search audit events"
                   type="text"
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
@@ -1483,51 +1612,51 @@ export function SuperAdminDashboard() {
             <form onSubmit={handleCreateOrganization} className="p-5 space-y-4 text-xs">
               {wizardStep === 1 && (
                 <div className="space-y-3">
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-org-name" className="block space-y-1">
                     <span className="text-slate-300">Organization Name *</span>
-                    <input value={wizName} onChange={(e) => setWizName(e.target.value)} required placeholder="e.g. Acme Manufacturing" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-org-name" name="wizName" value={wizName} onChange={(e) => setWizName(e.target.value)} required placeholder="e.g. Acme Manufacturing" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-legal-name" className="block space-y-1">
                     <span className="text-slate-300">Legal Entity Name</span>
-                    <input value={wizLegalName} onChange={(e) => setWizLegalName(e.target.value)} placeholder="Acme Manufacturing Pvt. Ltd." className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-legal-name" name="wizLegalName" value={wizLegalName} onChange={(e) => setWizLegalName(e.target.value)} placeholder="Acme Manufacturing Pvt. Ltd." className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
                 </div>
               )}
 
               {wizardStep === 2 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-industry" className="block space-y-1">
                     <span className="text-slate-300">Industry</span>
-                    <input value={wizIndustry} onChange={(e) => setWizIndustry(e.target.value)} placeholder="Manufacturing / SaaS" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-industry" name="wizIndustry" value={wizIndustry} onChange={(e) => setWizIndustry(e.target.value)} placeholder="Manufacturing / SaaS" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-country" className="block space-y-1">
                     <span className="text-slate-300">Country</span>
-                    <input value={wizCountry} onChange={(e) => setWizCountry(e.target.value)} placeholder="India / United States" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-country" name="wizCountry" value={wizCountry} onChange={(e) => setWizCountry(e.target.value)} placeholder="India / United States" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-timezone" className="block space-y-1">
                     <span className="text-slate-300">Timezone</span>
-                    <input value={wizTimezone} onChange={(e) => setWizTimezone(e.target.value)} placeholder="UTC" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-timezone" name="wizTimezone" value={wizTimezone} onChange={(e) => setWizTimezone(e.target.value)} placeholder="UTC" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-contact-email" className="block space-y-1">
                     <span className="text-slate-300">Contact Email</span>
-                    <input type="email" value={wizContactEmail} onChange={(e) => setWizContactEmail(e.target.value)} placeholder="ops@acme.com" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-contact-email" name="wizContactEmail" type="email" value={wizContactEmail} onChange={(e) => setWizContactEmail(e.target.value)} placeholder="ops@acme.com" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
                 </div>
               )}
 
               {wizardStep === 3 && (
                 <div className="space-y-3">
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-admin-name" className="block space-y-1">
                     <span className="text-slate-300">Initial Org Admin Display Name *</span>
-                    <input value={wizAdminDisplayName} onChange={(e) => setWizAdminDisplayName(e.target.value)} required placeholder="Priya Nair" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-admin-name" name="wizAdminDisplayName" value={wizAdminDisplayName} onChange={(e) => setWizAdminDisplayName(e.target.value)} required placeholder="Priya Nair" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-admin-email" className="block space-y-1">
                     <span className="text-slate-300">Initial Org Admin Email *</span>
-                    <input type="email" value={wizAdminEmail} onChange={(e) => setWizAdminEmail(e.target.value)} required placeholder="admin@acme.com" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                    <input id="wiz-admin-email" name="wizAdminEmail" type="email" value={wizAdminEmail} onChange={(e) => setWizAdminEmail(e.target.value)} required placeholder="admin@acme.com" className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                   </label>
-                  <label className="block space-y-1">
+                  <label htmlFor="wiz-expiry-hours" className="block space-y-1">
                     <span className="text-slate-300">Invitation Expiry Hours (1–720)</span>
-                    <input type="number" min={1} max={720} value={wizExpiryHours} onChange={(e) => setWizExpiryHours(Number(e.target.value))} required className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono" />
+                    <input id="wiz-expiry-hours" name="wizExpiryHours" type="number" min={1} max={720} value={wizExpiryHours} onChange={(e) => setWizExpiryHours(Number(e.target.value))} required className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono" />
                   </label>
                 </div>
               )}
@@ -1597,35 +1726,32 @@ export function SuperAdminDashboard() {
                     {statusBadge(selectedOrg.status)}
                   </div>
                   <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                    Tenant: {selectedOrg.tenantId} · {[selectedOrg.industry, selectedOrg.country, selectedOrg.timezone].filter(Boolean).join(' · ') || 'General'}
+                    Tenant ID: {formatShortTenantId(selectedOrg.name, selectedOrg.adminDisplayName ?? selectedOrg.activation?.adminDisplayName, selectedOrg.tenantId)} · {[selectedOrg.industry, selectedOrg.country, selectedOrg.timezone].filter(Boolean).join(' · ') || 'General'}
                   </div>
                 </div>
               </div>
               <button type="button" onClick={() => setSelectedOrg(null)} className="text-slate-400 hover:text-white bg-transparent border-0 text-sm px-2 py-1">✕</button>
             </div>
 
-            <div className="px-6 pt-3 border-b border-[#1e293b] bg-[#0b101b] flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOrgModalTab('overview')}
-                  className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition bg-transparent border-t-0 border-l-0 border-r-0 ${
-                    orgModalTab === 'overview' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Management &amp; Telemetry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOrgModalTab('profile')}
-                  className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition bg-transparent border-t-0 border-l-0 border-r-0 ${
-                    orgModalTab === 'profile' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Profile &amp; Lifecycle
-                </button>
-              </div>
-              <span className="text-[10px] text-slate-500 font-mono pb-2">Non-confidential management view</span>
+            <div className="px-6 pt-3 border-b border-[#1e293b] bg-[#0b101b] flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOrgModalTab('overview')}
+                className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition bg-transparent border-t-0 border-l-0 border-r-0 ${
+                  orgModalTab === 'overview' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Management &amp; Telemetry
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrgModalTab('profile')}
+                className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition bg-transparent border-t-0 border-l-0 border-r-0 ${
+                  orgModalTab === 'profile' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Profile &amp; Lifecycle
+              </button>
             </div>
 
             <div className="p-6 space-y-5 text-xs overflow-y-auto">
@@ -1767,8 +1893,16 @@ export function SuperAdminDashboard() {
                 <>
                   <div className="p-3.5 rounded-xl bg-[#090d16] border border-[#1e293b] flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="font-semibold text-white">Tenant ID: <span className="font-mono text-indigo-300">{selectedOrg.tenantId}</span></div>
-                      <div className="text-slate-400 mt-0.5">Invitation Expiry: {selectedOrg.invitationExpiryHours}h · Activated: {formatDate(selectedOrg.activatedAt)}</div>
+                      <div className="font-semibold text-white">
+                        Tenant ID:{' '}
+                        <span className="font-mono text-indigo-300">
+                          {formatShortTenantId(selectedOrg.name, editAdminDisplayName || selectedOrg.adminDisplayName || selectedOrg.activation?.adminDisplayName, selectedOrg.tenantId)}
+                        </span>
+                        <span className="text-slate-500 font-normal ml-2">· Org Code: <span className="font-mono text-slate-300">{selectedOrg.orgCode}</span></span>
+                      </div>
+                      <div className="text-slate-400 mt-0.5">
+                        Invitation Expiry: {editExpiryMinutes} min (within 1h) · Activated: {formatDate(selectedOrg.activatedAt)}
+                      </div>
                     </div>
                     {statusBadge(selectedOrg.status)}
                   </div>
@@ -1793,59 +1927,199 @@ export function SuperAdminDashboard() {
                     </div>
                   )}
 
-                  <form onSubmit={handleSaveProfile} className="space-y-4">
+                  <form onSubmit={handleSaveProfile} className="space-y-4 [color-scheme:dark]">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="space-y-1">
-                        <span className="text-slate-300">Name *</span>
-                        <input value={editName} onChange={(e) => setEditName(e.target.value)} required className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                      <label htmlFor="sa-edit-name" className="space-y-1">
+                        <span className="text-slate-300">Organization Name *</span>
+                        <input id="sa-edit-name" name="editName" value={editName} onChange={(e) => setEditName(e.target.value)} required className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                       </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-300">Legal Name</span>
-                        <input value={editLegalName} onChange={(e) => setEditLegalName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                      <label htmlFor="sa-edit-legal" className="space-y-1">
+                        <span className="text-slate-300">Organization Legal Name</span>
+                        <input id="sa-edit-legal" name="editLegalName" value={editLegalName} onChange={(e) => setEditLegalName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                       </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-300">Industry</span>
-                        <input value={editIndustry} onChange={(e) => setEditIndustry(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
-                      </label>
-                      <label className="space-y-1">
+                      <div className="space-y-1">
+                        <span className="text-slate-300 block">Industry</span>
+                        <div className="relative grid grid-cols-2 p-1 rounded-lg bg-[#090d16] border border-[#1e293b]" role="group" aria-label="Industry selector">
+                          <div
+                            className={`absolute top-1 bottom-1 w-[calc(50%-4px)] rounded-md bg-indigo-600 transition-transform duration-200 ${
+                              editIndustry.toLowerCase().includes('it') ? 'translate-x-[calc(100%+4px)]' : 'translate-x-0'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditIndustry('Manufacturing')}
+                            className={`relative z-10 py-1.5 text-xs font-semibold rounded-md transition border-0 bg-transparent ${
+                              !editIndustry.toLowerCase().includes('it') ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Manufacturing
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditIndustry('IT Company')}
+                            className={`relative z-10 py-1.5 text-xs font-semibold rounded-md transition border-0 bg-transparent ${
+                              editIndustry.toLowerCase().includes('it') ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            IT Company
+                          </button>
+                        </div>
+                      </div>
+                      <label htmlFor="sa-edit-country" className="space-y-1">
                         <span className="text-slate-300">Country</span>
-                        <input value={editCountry} onChange={(e) => setEditCountry(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                        <select
+                          id="sa-edit-country"
+                          name="editCountry"
+                          value={editCountry}
+                          onChange={(e) => {
+                            const nextCountry = e.target.value;
+                            setEditCountry(nextCountry);
+                            const matched = COUNTRY_OPTIONS.find((c) => c.name === nextCountry);
+                            if (matched) {
+                              setEditTimezone(matched.defaultTimezone);
+                            }
+                          }}
+                          className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white"
+                        >
+                          <option value="">Select Country...</option>
+                          {editCountry && !COUNTRY_OPTIONS.some((c) => c.name === editCountry) && (
+                            <option value={editCountry}>{editCountry}</option>
+                          )}
+                          {COUNTRY_OPTIONS.map((c) => (
+                            <option key={c.name} value={c.name}>{c.name}</option>
+                          ))}
+                        </select>
                       </label>
-                      <label className="space-y-1">
+                      <label htmlFor="sa-edit-timezone" className="space-y-1">
                         <span className="text-slate-300">Timezone</span>
-                        <input value={editTimezone} onChange={(e) => setEditTimezone(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                        <select
+                          id="sa-edit-timezone"
+                          name="editTimezone"
+                          value={editTimezone}
+                          onChange={(e) => setEditTimezone(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white"
+                        >
+                          <option value="">Select Timezone...</option>
+                          {editTimezone && !TIMEZONE_OPTIONS.some((tz) => tz.value === editTimezone) && (
+                            <option value={editTimezone}>{editTimezone}</option>
+                          )}
+                          {TIMEZONE_OPTIONS.map((tz) => (
+                            <option key={tz.value} value={tz.value}>{tz.label}</option>
+                          ))}
+                        </select>
                       </label>
-                      <label className="space-y-1">
+                      <label htmlFor="sa-edit-contact-email" className="space-y-1">
                         <span className="text-slate-300">Contact Email</span>
-                        <input type="email" value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                        <input id="sa-edit-contact-email" name="editContactEmail" type="email" value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                       </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-300">Invitation Expiry (Hours)</span>
-                        <input type="number" min={1} max={720} value={editExpiryHours} onChange={(e) => setEditExpiryHours(Number(e.target.value) || 72)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono" />
+                      <label htmlFor="sa-edit-expiry-minutes" className="space-y-1">
+                        <span className="text-slate-300">Invitation Expiry (Minutes · Within 1 Hour)</span>
+                        <select
+                          id="sa-edit-expiry-minutes"
+                          name="editExpiryMinutes"
+                          value={editExpiryMinutes}
+                          onChange={(e) => setEditExpiryMinutes(Number(e.target.value) || 30)}
+                          className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white font-mono"
+                        >
+                          {INVITATION_EXPIRY_MINUTE_OPTIONS.map((mins) => (
+                            <option key={mins} value={mins}>{mins} minutes</option>
+                          ))}
+                        </select>
                       </label>
                     </div>
 
                     <div className="pt-3 border-t border-[#1e293b] space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-slate-200">Primary Organization Admin Details</span>
-                        {selectedOrg.adminUserCode && (
-                          <span className="text-[11px] font-mono text-indigo-300">User ID: {selectedOrg.adminUserCode}</span>
-                        )}
+                        <div className="flex items-center gap-3">
+                          {selectedOrg.adminUserCode && (
+                            <span className="text-[11px] font-mono text-indigo-300">Admin Login ID: {selectedOrg.adminUserCode}</span>
+                          )}
+                          {selectedOrg.status === 'ACTIVE' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAdminPasswordForm((prev) => !prev);
+                                setDetailError(null);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 font-semibold text-[11px]"
+                            >
+                              {showAdminPasswordForm ? 'Cancel Password Change' : 'Change Admin Password'}
+                            </button>
+                          )}
+                        </div>
                       </div>
+                      {showAdminPasswordForm && selectedOrg.status === 'ACTIVE' && (
+                        <div className="p-3.5 rounded-xl bg-[#05080f] border border-indigo-500/30 space-y-3">
+                          <div className="text-[11px] font-semibold text-indigo-300">
+                            Set New Admin Password Directly
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <label htmlFor="sa-direct-new-pwd" className="space-y-1">
+                              <span className="text-slate-300">New Password *</span>
+                              <input
+                                id="sa-direct-new-pwd"
+                                type="password"
+                                minLength={8}
+                                maxLength={72}
+                                value={newAdminPassword}
+                                onChange={(e) => setNewAdminPassword(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleResetAdminPassword();
+                                  }
+                                }}
+                                placeholder="Minimum 8 characters"
+                                className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white"
+                              />
+                            </label>
+                            <label htmlFor="sa-direct-confirm-pwd" className="space-y-1">
+                              <span className="text-slate-300">Confirm New Password *</span>
+                              <input
+                                id="sa-direct-confirm-pwd"
+                                type="password"
+                                minLength={8}
+                                maxLength={72}
+                                value={confirmAdminPassword}
+                                onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleResetAdminPassword();
+                                  }
+                                }}
+                                placeholder="Re-enter new password"
+                                className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={detailResettingPassword}
+                              onClick={() => void handleResetAdminPassword()}
+                              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs border-0 disabled:opacity-50"
+                            >
+                              {detailResettingPassword ? 'Updating Password...' : 'Update Admin Password'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <label className="space-y-1">
+                        <label htmlFor="sa-edit-admin-name" className="space-y-1">
                           <span className="text-slate-300">Admin Display Name</span>
-                          <input value={editAdminDisplayName} onChange={(e) => setEditAdminDisplayName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                          <input id="sa-edit-admin-name" name="editAdminDisplayName" value={editAdminDisplayName} onChange={(e) => setEditAdminDisplayName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                         </label>
-                        <label className="space-y-1">
+                        <label htmlFor="sa-edit-admin-email" className="space-y-1">
                           <span className="text-slate-300">Admin Email</span>
-                          <input type="email" value={editAdminEmail} onChange={(e) => setEditAdminEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
+                          <input id="sa-edit-admin-email" name="editAdminEmail" type="email" value={editAdminEmail} onChange={(e) => setEditAdminEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-[#090d16] border border-[#1e293b] text-white" />
                         </label>
                       </div>
                       <p className="text-[11px] text-slate-400">
                         {selectedOrg.status === 'PENDING_ACTIVATION'
                           ? 'Changing Admin Email rotates the pending activation token and dispatches a new activation link.'
-                          : 'Updates the primary Organization Admin contact details without accessing internal tenant data.'}
+                          : 'Primary administrator details are used for organization activation, official notifications, and admin portal sign-in.'}
                       </p>
                     </div>
 

@@ -36,19 +36,26 @@ public class OrganizationController {
         return service.listDepartments(TenantContext.requireTenantId()).stream().map(DeptResponse::from).toList();
     }
 
+    @GetMapping("/departments/{id}")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "')")
+    public DeptResponse getDepartment(@PathVariable UUID id) {
+        return DeptResponse.from(service.getDepartment(TenantContext.requireTenantId(), id));
+    }
+
     @PostMapping("/departments")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
-    public DeptResponse createDepartment(@Valid @RequestBody NameRequest req) {
+    public DeptResponse createDepartment(@Valid @RequestBody DeptCreateRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return DeptResponse.from(service.createDepartment(principal.tenantId(), principal.organizationId(), req.name(), principal));
+        return DeptResponse.from(service.createDepartment(principal.tenantId(), principal.organizationId(), req.name(), req.businessUnitId(), principal));
     }
 
     @PatchMapping("/departments/{id}")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and (hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "') or hasAuthority('" + RoleConstants.TENANT_DEPT_MANAGER + "'))")
-    public DeptResponse renameDepartment(@PathVariable UUID id, @Valid @RequestBody NameRequest req) {
+    public DeptResponse renameDepartment(@PathVariable UUID id, @RequestBody DeptUpdateRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return DeptResponse.from(service.renameDepartment(principal.tenantId(), id, req.name(), principal));
+        return DeptResponse.from(service.updateDepartment(
+                principal.tenantId(), id, req.name(), req.businessUnitId(), Boolean.TRUE.equals(req.updateBusinessUnit()), principal));
     }
 
     @PostMapping("/departments/{id}/archive")
@@ -69,16 +76,17 @@ public class OrganizationController {
     @PostMapping("/departments/{deptId}/teams")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
-    public TeamResponse createTeam(@PathVariable UUID deptId, @Valid @RequestBody NameRequest req) {
+    public TeamResponse createTeam(@PathVariable UUID deptId, @Valid @RequestBody TeamCreateRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return TeamResponse.from(service.createTeam(principal.tenantId(), deptId, req.name(), principal));
+        return TeamResponse.from(service.createTeam(principal.tenantId(), deptId, req.name(), req.locationId(), principal));
     }
 
     @PatchMapping("/departments/{deptId}/teams/{teamId}")
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
-    public TeamResponse renameTeam(@PathVariable UUID deptId, @PathVariable UUID teamId, @Valid @RequestBody NameRequest req) {
+    public TeamResponse renameTeam(@PathVariable UUID deptId, @PathVariable UUID teamId, @RequestBody TeamUpdateRequest req) {
         var principal = TenantContext.requireTenantPrincipal();
-        return TeamResponse.from(service.renameTeam(principal.tenantId(), deptId, teamId, req.name(), principal));
+        return TeamResponse.from(service.updateTeam(
+                principal.tenantId(), deptId, teamId, req.name(), req.locationId(), Boolean.TRUE.equals(req.updateLocation()), principal));
     }
 
     @PostMapping("/departments/{deptId}/teams/{teamId}/archive")
@@ -164,18 +172,22 @@ public class OrganizationController {
     // ── Records ──────────────────────────────────────────────────────────────
 
     public record NameRequest(@NotBlank String name) {}
+    public record DeptCreateRequest(@NotBlank String name, UUID businessUnitId) {}
+    public record DeptUpdateRequest(String name, UUID businessUnitId, Boolean updateBusinessUnit) {}
+    public record TeamCreateRequest(@NotBlank String name, UUID locationId) {}
+    public record TeamUpdateRequest(String name, UUID locationId, Boolean updateLocation) {}
     public record ReasonRequest(String reason) {}
     public record UpdateSettingsRequest(@Min(1) @Max(720) Integer invitationExpiryHours, Boolean designationEnabled) {}
 
-    public record DeptResponse(UUID id, UUID tenantId, String name, String status, Instant createdAt) {
+    public record DeptResponse(UUID id, UUID tenantId, UUID businessUnitId, String name, String status, Instant createdAt) {
         static DeptResponse from(Department d) {
-            return new DeptResponse(d.getId(), d.getTenantId(), d.getName(), d.getStatus().name(), d.getCreatedAt());
+            return new DeptResponse(d.getId(), d.getTenantId(), d.getBusinessUnitId(), d.getName(), d.getStatus().name(), d.getCreatedAt());
         }
     }
 
-    public record TeamResponse(UUID id, UUID tenantId, UUID departmentId, String name, String status) {
+    public record TeamResponse(UUID id, UUID tenantId, UUID departmentId, UUID locationId, String name, String status) {
         static TeamResponse from(Team t) {
-            return new TeamResponse(t.getId(), t.getTenantId(), t.getDepartmentId(), t.getName(), t.getStatus().name());
+            return new TeamResponse(t.getId(), t.getTenantId(), t.getDepartmentId(), t.getLocationId(), t.getName(), t.getStatus().name());
         }
     }
 

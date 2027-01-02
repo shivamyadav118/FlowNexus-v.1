@@ -759,6 +759,31 @@ class Phase5QueuesConditionsParallelTest {
         mockMvc.perform(post("/api/workflows/" + defId + "/publish")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isConflict());
+
+        // DEF-P5-03: Double-operator expression (amount >> 1000) must also fail validation
+        UUID defId2 = createWorkflow("Double Op Cond WF");
+        UUID verId2 = getVersionId(defId2);
+        addPhase(defId2, verId2, 1, "START", "Start", null, null, null);
+        UUID condPhaseId2 = addPhase(defId2, verId2, 2, "CONDITION", "Double Op Check", null, null, null);
+        UUID highPhaseId2 = addPhase(defId2, verId2, 3, "APPROVAL", "VP", deptId, "VP", null);
+        UUID lowPhaseId2 = addPhase(defId2, verId2, 4, "APPROVAL", "Lead", deptId, "LEAD", null);
+        addPhase(defId2, verId2, 5, "END", "End", null, null, null);
+
+        mockMvc.perform(post("/api/workflows/" + defId2 + "/versions/" + verId2 + "/conditions")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "phaseId", condPhaseId2.toString(),
+                                "expression", "amount >> 1000",
+                                "truePhaseId", highPhaseId2.toString(),
+                                "falsePhaseId", lowPhaseId2.toString()))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/workflows/" + defId2 + "/versions/" + verId2 + "/validate")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.valid").value(false))
+                .andExpect(jsonPath("$.errors[0].code").value("INVALID_CONDITION_SYNTAX"));
     }
 
     @Test

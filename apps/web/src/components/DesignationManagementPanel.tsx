@@ -169,9 +169,11 @@ export function DesignationManagementPanel({
           <span>Create Designation</span>
         </div>
         <form onSubmit={handleCreate} className="form-grid">
-          <label className="form-field">
+          <label htmlFor="desig-code" className="form-field">
             <span>Code *</span>
             <input
+              id="desig-code"
+              name="desigCode"
               placeholder="e.g. ENG_L2"
               value={code}
               onChange={(e) => setCode(e.target.value)}
@@ -179,9 +181,11 @@ export function DesignationManagementPanel({
               required
             />
           </label>
-          <label className="form-field">
+          <label htmlFor="desig-name" className="form-field">
             <span>Name *</span>
             <input
+              id="desig-name"
+              name="desigName"
               placeholder="e.g. Senior Engineer"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -189,9 +193,11 @@ export function DesignationManagementPanel({
               required
             />
           </label>
-          <label className="form-field">
+          <label htmlFor="desig-level" className="form-field">
             <span>Level Order *</span>
             <input
+              id="desig-level"
+              name="desigLevelOrder"
               type="number"
               min={0}
               value={levelOrder}
@@ -200,9 +206,11 @@ export function DesignationManagementPanel({
               required
             />
           </label>
-          <label className="form-field" style={{ gridColumn: '1 / -1' }}>
+          <label htmlFor="desig-desc" className="form-field" style={{ gridColumn: '1 / -1' }}>
             <span>Description</span>
             <input
+              id="desig-desc"
+              name="desigDescription"
               placeholder="Optional role summary..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -222,6 +230,8 @@ export function DesignationManagementPanel({
           <span>Designations ({totalElements})</span>
           <div className="action-row" style={{ gap: 8 }}>
             <input
+              id="desig-search"
+              name="desigSearch"
               className="search-input"
               style={{ width: 220 }}
               placeholder="Search code or name..."
@@ -230,6 +240,8 @@ export function DesignationManagementPanel({
               onChange={(e) => setSearchTerm(e.target.value)}
             />
             <select
+              id="desig-status-filter"
+              name="desigStatusFilter"
               aria-label="Filter designation status"
               value={statusFilter}
               onChange={(e) => {
@@ -274,18 +286,24 @@ export function DesignationManagementPanel({
                       {editingId === d.id ? (
                         <form onSubmit={(e) => void handleSaveEdit(e, d.id)} className="action-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <input
+                            id={`desig-edit-name-${d.id}`}
+                            name="editName"
                             aria-label="Edit designation name"
                             value={editName}
                             onChange={(e) => setEditName(e.target.value)}
                             required
                           />
                           <input
+                            id={`desig-edit-desc-${d.id}`}
+                            name="editDescription"
                             aria-label="Edit designation description"
                             placeholder="Description"
                             value={editDescription}
                             onChange={(e) => setEditDescription(e.target.value)}
                           />
                           <input
+                            id={`desig-edit-level-${d.id}`}
+                            name="editLevelOrder"
                             type="number"
                             min={0}
                             aria-label="Edit level order"

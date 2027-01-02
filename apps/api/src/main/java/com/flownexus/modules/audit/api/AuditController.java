@@ -25,7 +25,7 @@ public class AuditController {
     @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_TENANT + "') and hasAuthority('" + RoleConstants.TENANT_ORG_ADMIN + "')")
     public List<AuditEventResponse> listTenantAuditEvents() {
         UUID tenantId = TenantContext.requireTenantId();
-        return auditService.findTenantEvents(tenantId).stream().map(AuditEventResponse::from).toList();
+        return auditService.findTenantScopedEvents(tenantId).stream().map(AuditEventResponse::from).toList();
     }
 
     @GetMapping("/api/platform/audit/events")

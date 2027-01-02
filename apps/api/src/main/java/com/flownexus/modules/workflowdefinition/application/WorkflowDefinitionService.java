@@ -267,13 +267,18 @@ public class WorkflowDefinitionService {
         Map<UUID, UUID> oldToNewPhaseId = new HashMap<>();
 
         for (WorkflowPhase oldPhase : oldPhases) {
+            String clonedConfig = oldPhase.getConfigJson();
+            if (oldPhase.getNodeType() == NodeType.BUSINESS_OPERATION
+                    && (clonedConfig == null || !clonedConfig.contains("workflowNodeId"))) {
+                clonedConfig = "{\"workflowNodeId\":\"" + oldPhase.getId() + "\"}";
+            }
             WorkflowPhase cloned = new WorkflowPhase(
                     tenantId, newDraft.getId(), oldPhase.getPhaseOrder(), oldPhase.getNodeType(),
-                    oldPhase.getName(), oldPhase.getConfigJson(),
+                    oldPhase.getName(), clonedConfig,
                     oldPhase.getTargetDepartmentId(), oldPhase.getTargetRoleCode());
             cloned.update(oldPhase.getPhaseOrder(), oldPhase.getNodeType(), oldPhase.getName(),
                     oldPhase.getDescription(), oldPhase.isOptionalStage(), oldPhase.getApprovalRule(),
-                    oldPhase.getConfigJson(), oldPhase.getTargetDepartmentId(), oldPhase.getTargetRoleCode());
+                    clonedConfig, oldPhase.getTargetDepartmentId(), oldPhase.getTargetRoleCode());
             cloned = phaseRepo.save(cloned);
             oldToNewPhaseId.put(oldPhase.getId(), cloned.getId());
         }
@@ -614,10 +619,12 @@ public class WorkflowDefinitionService {
     // HELPERS
     // ─────────────────────────────────────────────────────────────────────────
     private WorkflowGraphValidator.ValidationReport runGraphValidation(UUID tenantId, UUID versionId) {
+        WorkflowVersion version = versionRepo.findByIdAndTenantId(versionId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("WorkflowVersion not found: " + versionId));
         List<WorkflowPhase> phases = phaseRepo.findAllByWorkflowVersionIdAndTenantIdOrderByPhaseOrder(versionId, tenantId);
         List<WorkflowCondition> conditions = conditionRepo.findAllByWorkflowVersionIdAndTenantId(versionId, tenantId);
         List<WorkflowFormField> fields = fieldRepo.findAllByWorkflowVersionIdAndTenantIdOrderByFieldOrder(versionId, tenantId);
-        return graphValidator.validate(tenantId, versionId, phases, conditions, fields);
+        return graphValidator.validate(tenantId, version.getWorkflowDefinitionId(), versionId, phases, conditions, fields);
     }
 
     private void requirePermission(

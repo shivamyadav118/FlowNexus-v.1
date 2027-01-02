@@ -37,6 +37,12 @@ public class WorkflowInstance {
     @Column(name = "form_data_json", columnDefinition = "TEXT")
     private String formDataJson;
 
+    @Column(name = "execution_variables_json", columnDefinition = "TEXT")
+    private String executionVariablesJson;
+
+    @Column(name = "operation_evaluations_json", columnDefinition = "TEXT")
+    private String operationEvaluationsJson;
+
     @Column(name = "idempotency_key")
     private String idempotencyKey;
 
@@ -204,6 +210,12 @@ public class WorkflowInstance {
         this.linkedPreviousInstanceId = previousInstanceId;
     }
 
+    public void updateExecutionVariables(String executionVariablesJson, String operationEvaluationsJson) {
+        this.executionVariablesJson = executionVariablesJson;
+        this.operationEvaluationsJson = operationEvaluationsJson;
+        this.updatedAt = Instant.now();
+    }
+
     public UUID getId()                         { return id; }
     public UUID getTenantId()                   { return tenantId; }
     public UUID getOrganizationId()             { return organizationId; }
@@ -213,6 +225,8 @@ public class WorkflowInstance {
     public InstanceStatus getStatus()           { return status; }
     public UUID getCurrentPhaseId()             { return currentPhaseId; }
     public String getFormDataJson()             { return formDataJson; }
+    public String getExecutionVariablesJson()   { return executionVariablesJson; }
+    public String getOperationEvaluationsJson() { return operationEvaluationsJson; }
     public String getIdempotencyKey()           { return idempotencyKey; }
     public String getRejectionReasonCode()      { return rejectionReasonCode; }
     public String getRejectionExplanation()     { return rejectionExplanation; }

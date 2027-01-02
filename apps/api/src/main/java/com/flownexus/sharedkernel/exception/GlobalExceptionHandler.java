@@ -27,6 +27,25 @@ public class GlobalExceptionHandler {
             "uq_emp_desig_history_current",
             "ex_edh_no_overlap"
     );
+    private static final java.util.Set<String> ORG_STRUCTURE_CONFLICT_CONSTRAINTS = java.util.Set.of(
+            "uq_business_units_tenant_code",
+            "uq_bu_tenant_name_lower",
+            "uq_branches_tenant_code",
+            "uq_branch_tenant_name_lower",
+            "uq_locations_tenant_code",
+            "uq_location_tenant_name_lower",
+            "uq_dept_loc_tenant",
+            "uq_membership_history_current",
+            "ex_mh_no_overlap"
+    );
+    private static final java.util.Set<String> OPERATION_REGISTRY_CONFLICT_CONSTRAINTS = java.util.Set.of(
+            "uq_biz_op_cfg_tenant_code",
+            "uq_biz_op_cfg_enabled_pg",
+            "uq_biz_op_exec_idem",
+            "uq_biz_op_exec_idem_pg",
+            "uq_biz_op_bind_wf_node",
+            "uq_biz_op_bind_enabled_pg"
+    );
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(ResourceNotFoundException ex, HttpServletRequest req) {
@@ -74,11 +93,18 @@ public class GlobalExceptionHandler {
         String sqlState = extractSqlState(ex);
         String correlationId = MDC.get("correlationId");
 
-        if ("ex_edh_no_overlap".equalsIgnoreCase(constraint) && "23P01".equals(sqlState)) {
-            return build(HttpStatus.CONFLICT, "CONFLICT", "Conflicting designation history interval", req);
+        if (("ex_edh_no_overlap".equalsIgnoreCase(constraint) || "ex_mh_no_overlap".equalsIgnoreCase(constraint))
+                && "23P01".equals(sqlState)) {
+            return build(HttpStatus.CONFLICT, "CONFLICT", "Conflicting historical interval", req);
         }
         if (constraint != null && DESIGNATION_CONFLICT_CONSTRAINTS.contains(constraint.toLowerCase(java.util.Locale.ROOT))) {
             return build(HttpStatus.CONFLICT, "CONFLICT", "Designation conflict with an existing record", req);
+        }
+        if (constraint != null && ORG_STRUCTURE_CONFLICT_CONSTRAINTS.contains(constraint.toLowerCase(java.util.Locale.ROOT))) {
+            return build(HttpStatus.CONFLICT, "CONFLICT", "Organization structure conflict with an existing record", req);
+        }
+        if (constraint != null && OPERATION_REGISTRY_CONFLICT_CONSTRAINTS.contains(constraint.toLowerCase(java.util.Locale.ROOT))) {
+            return build(HttpStatus.CONFLICT, "CONFLICT", "Business operation configuration or idempotency conflict", req);
         }
 
         log.error("Unhandled data integrity violation correlationId={} path={}", correlationId, req.getRequestURI(), ex);

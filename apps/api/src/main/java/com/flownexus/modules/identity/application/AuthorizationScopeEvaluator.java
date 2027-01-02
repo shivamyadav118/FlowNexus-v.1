@@ -23,6 +23,8 @@ import com.flownexus.sharedkernel.security.ResourceTargetDescriptor;
 import com.flownexus.sharedkernel.security.ScopeType;
 import com.flownexus.sharedkernel.security.TenantContext;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -76,7 +78,8 @@ public class AuthorizationScopeEvaluator implements AuthorizationEvaluator {
     @Override
     @Transactional(readOnly = true)
     public void requireAccess(AuthenticatedPrincipal principal, String requiredPermission, ResourceTargetDescriptor target) {
-        if (!hasAccessInternal(principal, requiredPermission, target, true)) {
+        UUID contextTenantId = TenantContext.requireTenantId();
+        if (!hasAccessInternal(contextTenantId, principal, requiredPermission, target, true)) {
             throw new AccessDeniedException("Access denied for permission " + requiredPermission);
         }
     }
@@ -84,10 +87,55 @@ public class AuthorizationScopeEvaluator implements AuthorizationEvaluator {
     @Override
     @Transactional(readOnly = true)
     public boolean hasAccess(AuthenticatedPrincipal principal, String requiredPermission, ResourceTargetDescriptor target) {
-        return hasAccessInternal(principal, requiredPermission, target, false);
+        UUID contextTenantId = TenantContext.requireTenantId();
+        return hasAccessInternal(contextTenantId, principal, requiredPermission, target, false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void requireAccessInTenant(
+            UUID expectedTenantId,
+            AuthenticatedPrincipal principal,
+            String requiredPermission,
+            ResourceTargetDescriptor target
+    ) {
+        if (!hasAccessInTenant(expectedTenantId, principal, requiredPermission, target, true)) {
+            throw new AccessDeniedException("Access denied for permission " + requiredPermission);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasAccessInTenant(
+            UUID expectedTenantId,
+            AuthenticatedPrincipal principal,
+            String requiredPermission,
+            ResourceTargetDescriptor target
+    ) {
+        return hasAccessInTenant(expectedTenantId, principal, requiredPermission, target, false);
+    }
+
+    private boolean hasAccessInTenant(
+            UUID expectedTenantId,
+            AuthenticatedPrincipal principal,
+            String requiredPermission,
+            ResourceTargetDescriptor target,
+            boolean auditOnDeny
+    ) {
+        if (expectedTenantId == null) {
+            return false;
+        }
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof AuthenticatedPrincipal callerPrincipal) {
+            if (!callerPrincipal.isTenant() || !expectedTenantId.equals(callerPrincipal.tenantId())) {
+                return false;
+            }
+        }
+        return hasAccessInternal(expectedTenantId, principal, requiredPermission, target, auditOnDeny);
     }
 
     private boolean hasAccessInternal(
+            UUID contextTenantId,
             AuthenticatedPrincipal principal,
             String requiredPermission,
             ResourceTargetDescriptor target,
@@ -96,7 +144,6 @@ public class AuthorizationScopeEvaluator implements AuthorizationEvaluator {
         if (principal == null || !principal.isTenant() || principal.tenantId() == null) {
             return false;
         }
-        UUID contextTenantId = TenantContext.requireTenantId();
         if (!principal.tenantId().equals(contextTenantId)) {
             return false;
         }

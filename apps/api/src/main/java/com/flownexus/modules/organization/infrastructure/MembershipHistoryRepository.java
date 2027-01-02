@@ -1,6 +1,8 @@
 package com.flownexus.modules.organization.infrastructure;
 
 import com.flownexus.modules.organization.domain.MembershipHistory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
@@ -14,4 +16,6 @@ public interface MembershipHistoryRepository extends JpaRepository<MembershipHis
     Optional<MembershipHistory> findCurrentByTenantIdAndUserId(UUID tenantId, UUID userId);
 
     List<MembershipHistory> findByTenantIdAndUserIdOrderByValidFromDesc(UUID tenantId, UUID userId);
+
+    Page<MembershipHistory> findByTenantIdAndUserIdOrderByValidFromDesc(UUID tenantId, UUID userId, Pageable pageable);
 }

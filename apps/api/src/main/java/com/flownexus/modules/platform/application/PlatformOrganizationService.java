@@ -439,6 +439,52 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
         return getOrganizationDetail(id);
     }
 
+    @Transactional
+    public AdminPasswordUpdateResult setPrimaryAdminPassword(
+            UUID idOrTenantId,
+            String newPassword,
+            AuthenticatedPrincipal actor
+    ) {
+        if (newPassword == null || newPassword.isBlank() || newPassword.length() < 8
+                || newPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new IllegalArgumentException("New password must be between 8 and 72 characters");
+        }
+        Organization org = findByIdOrTenantId(idOrTenantId);
+        if (org.isPendingActivation()) {
+            throw new IllegalStateException("Organization must be activated before setting admin password directly");
+        }
+        OrganizationActivationToken latest = activationTokenRepository
+                .findTopByOrganizationIdOrderByCreatedAtDesc(org.getId())
+                .orElse(null);
+        String fallbackEmail = latest != null ? latest.getNormalizedEmail() : org.getContactEmail();
+        TenantUser admin = identityUserService.findPrimaryOrgAdmin(org.getTenantId(), fallbackEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("Primary Organization Admin account not found"));
+
+        Instant now = Instant.now();
+        admin.changePasswordHash(passwordEncoder.encode(newPassword), now);
+        identityUserService.save(admin);
+        identityUserService.revokeAllRefreshTokensForUser(admin.getId(), "PLATFORM_ADMIN_PASSWORD_SET");
+
+        auditService.recordPlatformEvent(
+                org.getTenantId(),
+                org.getId(),
+                actor.actorId(),
+                RoleConstants.PLATFORM_SUPER_ADMIN,
+                "TenantUser",
+                admin.getId().toString(),
+                "PRIMARY_ADMIN_PASSWORD_SET",
+                "PLATFORM_API",
+                "orgCode=" + org.getOrgCode() + ",adminUserCode=" + admin.getUserCode()
+        );
+        return new AdminPasswordUpdateResult(
+                org.getTenantId(),
+                org.getId(),
+                admin.getUserCode(),
+                admin.getNormalizedEmail(),
+                now
+        );
+    }
+
     /**
      * Revokes any prior pending activation tokens and issues a fresh activation link for a pending organization.
      * Commits token rotation and outbox record before dispatching email so SMTP errors remain recoverable.
@@ -595,10 +641,12 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
         }
 
         UUID adminUserId = UUID.randomUUID();
+        String sequentialUserCode = identityUserService.nextSequentialUserCode();
         TenantUser newAdmin = new TenantUser(
                 adminUserId,
                 tenantId,
                 organizationId,
+                sequentialUserCode,
                 token.getNormalizedEmail(),
                 passwordEncoder.encode(effectivePassword),
                 token.getDisplayName(),
@@ -894,5 +942,13 @@ public class PlatformOrganizationService implements OrganizationStatusPort {
             String adminUserCode,
             String status,
             String temporaryPassword
+    ) {}
+
+    public record AdminPasswordUpdateResult(
+            UUID tenantId,
+            UUID organizationId,
+            String adminUserCode,
+            String adminEmail,
+            Instant updatedAt
     ) {}
 }

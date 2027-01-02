@@ -157,6 +157,23 @@ public class PlatformController {
         return OrganizationSummary.from(platformOrganizationService.activateOrganization(tenantId, reason, actor));
     }
 
+    @PostMapping("/organizations/{tenantId}/admin-password")
+    @PreAuthorize("hasAuthority('" + RoleConstants.SCOPE_PLATFORM + "') and hasAuthority('" + RoleConstants.PLATFORM_SUPER_ADMIN + "')")
+    public AdminPasswordUpdateResponse setPrimaryAdminPassword(
+            @PathVariable UUID tenantId,
+            @Valid @RequestBody SetAdminPasswordRequest request
+    ) {
+        var actor = TenantContext.requirePlatformPrincipal();
+        var result = platformOrganizationService.setPrimaryAdminPassword(tenantId, request.newPassword(), actor);
+        return new AdminPasswordUpdateResponse(
+                result.tenantId(),
+                result.organizationId(),
+                result.adminUserCode(),
+                result.adminEmail(),
+                result.updatedAt()
+        );
+    }
+
     public record CreateOrganizationRequest(
             @NotBlank @Size(max = 255) String name,
             @Size(max = 255) String legalName,
@@ -182,6 +199,16 @@ public class PlatformController {
     ) {}
 
     public record ReasonRequest(String reason) {}
+
+    public record SetAdminPasswordRequest(@NotBlank @Size(min = 8, max = 72) String newPassword) {}
+
+    public record AdminPasswordUpdateResponse(
+            UUID tenantId,
+            UUID organizationId,
+            String adminUserCode,
+            String adminEmail,
+            Instant updatedAt
+    ) {}
 
     public record OrganizationSummary(
             UUID id,
